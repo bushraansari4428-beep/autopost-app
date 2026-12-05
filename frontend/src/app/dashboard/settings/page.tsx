@@ -453,7 +453,7 @@ export default function SettingsPage() {
               Every 5 Minutes
             </p>
             <p className="text-sm text-gray-400 mt-2">
-              Automatically scans all active YouTube, Instagram, TikTok, Xiaohongshu, and Kuaishou sources for fresh content.
+              Automatically scans all active YouTube, TikTok, and Cloud Queue sources for fresh content.
             </p>
           </div>
         </div>

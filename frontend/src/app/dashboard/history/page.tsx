@@ -164,28 +164,10 @@ export default function HistoryPage() {
             ▶️ YouTube
           </span>
         );
-      case 'INSTAGRAM':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-purple-500/10 text-purple-400 border border-purple-500/20">
-            📸 Instagram
-          </span>
-        );
       case 'MEGA_CLOUD':
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
             ☁️ Mega Cloud
-          </span>
-        );
-      case 'XIAOHONGSHU':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-rose-500/10 text-rose-400 border border-rose-500/20">
-            📕 RedNote
-          </span>
-        );
-      case 'KUAISHOU':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-orange-500/10 text-orange-400 border border-orange-500/20">
-            ⚡ Kuaishou
           </span>
         );
       case 'LOCAL_FOLDER':

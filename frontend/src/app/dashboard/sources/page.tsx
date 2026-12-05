@@ -99,8 +99,8 @@ export default function SourcesPage() {
     
     // Cross-platform mismatch prevention
     if (platform === 'TIKTOK') {
-      if (lowerUrl.includes('youtube.com') || lowerUrl.includes('youtu.be') || lowerUrl.includes('instagram.com')) {
-        setErrorMsg('Mismatched Platform: You selected TikTok, but entered a link from YouTube/Instagram.');
+      if (lowerUrl.includes('youtube.com') || lowerUrl.includes('youtu.be')) {
+        setErrorMsg('Mismatched Platform: You selected TikTok, but entered a link from YouTube.');
         return;
       }
       if (!lowerUrl.includes('tiktok.com') && !lowerUrl.startsWith('@')) {
@@ -109,32 +109,14 @@ export default function SourcesPage() {
       }
     }
     if (platform === 'YOUTUBE') {
-      if (lowerUrl.includes('tiktok.com') || lowerUrl.includes('instagram.com') || lowerUrl.includes('xiaohongshu.com')) {
-        setErrorMsg('Mismatched Platform: You selected YouTube, but entered a link from TikTok/Instagram.');
+      if (lowerUrl.includes('tiktok.com')) {
+        setErrorMsg('Mismatched Platform: You selected YouTube, but entered a link from TikTok.');
         return;
       }
       if (!(lowerUrl.includes('youtube.com') || lowerUrl.includes('youtu.be') || url.startsWith('UC'))) {
         setErrorMsg('Invalid URL for YouTube. Please enter a valid YouTube channel URL or ID.');
         return;
       }
-    }
-    if (platform === 'INSTAGRAM') {
-      if (lowerUrl.includes('tiktok.com') || lowerUrl.includes('youtube.com') || lowerUrl.includes('youtu.be')) {
-        setErrorMsg('Mismatched Platform: You selected Instagram, but entered a link from TikTok/YouTube.');
-        return;
-      }
-      if (!lowerUrl.includes('instagram.com')) {
-        setErrorMsg('Invalid URL for Instagram. Please enter a valid Instagram profile URL.');
-        return;
-      }
-    }
-    if (platform === 'XIAOHONGSHU' && url && !(lowerUrl.includes('xiaohongshu.com') || lowerUrl.includes('xhslink.com') || lowerUrl.includes('xhslink.cn'))) {
-      setErrorMsg('Invalid URL for Xiaohongshu. Please enter a valid Xiaohongshu profile URL.');
-      return;
-    }
-    if (platform === 'KUAISHOU' && url && !lowerUrl.includes('kuaishou.com')) {
-      setErrorMsg('Invalid URL for Kuaishou. Please enter a valid Kuaishou profile URL.');
-      return;
     }
 
     setIsSubmitting(true);
@@ -186,12 +168,6 @@ export default function SourcesPage() {
       setPlatform('TIKTOK');
     } else if (lower.includes('youtube.com') || lower.includes('youtu.be') || newUrl.startsWith('UC')) {
       setPlatform('YOUTUBE');
-    } else if (lower.includes('instagram.com')) {
-      setPlatform('INSTAGRAM');
-    } else if (lower.includes('xiaohongshu.com') || lower.includes('xhslink.com') || lower.includes('xhslink.cn')) {
-      setPlatform('XIAOHONGSHU');
-    } else if (lower.includes('kuaishou.com')) {
-      setPlatform('KUAISHOU');
     }
   };
 
@@ -200,7 +176,7 @@ export default function SourcesPage() {
       <div className="flex justify-between items-center mb-8">
         <div>
           <h1 className="text-3xl font-extrabold text-white tracking-tight">Source Accounts</h1>
-          <p className="text-gray-400 mt-1">Manage all your connected source platforms (YouTube, Instagram, TikTok).</p>
+          <p className="text-gray-400 mt-1">Manage all your connected source platforms (YouTube, TikTok, Local PC).</p>
         </div>
         <button 
           onClick={handleOpenAddModal}
@@ -240,9 +216,6 @@ export default function SourcesPage() {
                   <td className="px-6 py-5">
                     <span className={`px-3 py-1 rounded-full text-xs font-bold ${
                       source.platform === 'YOUTUBE' ? 'bg-red-500/10 text-red-500 border border-red-500/20' : 
-                      source.platform === 'INSTAGRAM' ? 'bg-pink-500/10 text-pink-500 border border-pink-500/20' : 
-                      source.platform === 'XIAOHONGSHU' ? 'bg-red-500/10 text-red-500 border border-red-500/20' : 
-                      source.platform === 'KUAISHOU' ? 'bg-orange-500/10 text-orange-500 border border-orange-500/20' : 
                       source.platform === 'LOCAL_FOLDER' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 
                       source.platform === 'MEGA_CLOUD' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' : 
                       'bg-black text-white border border-gray-700'
@@ -315,10 +288,7 @@ export default function SourcesPage() {
                   className="w-full bg-gray-800/80 border border-gray-700 rounded-xl px-4 py-3 text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
                 >
                   <option value="YOUTUBE">YouTube</option>
-                  <option value="INSTAGRAM">Instagram</option>
                   <option value="TIKTOK">TikTok</option>
-                  <option value="XIAOHONGSHU">Xiaohongshu (RedNote)</option>
-                  <option value="KUAISHOU">Kuaishou</option>
                   <option value="LOCAL_FOLDER">Local PC Folder</option>
                 </select>
               </div>
@@ -333,9 +303,6 @@ export default function SourcesPage() {
                     className="w-full bg-gray-800/80 border border-gray-700 rounded-xl px-4 py-3 text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all" 
                     placeholder={
                       platform === 'TIKTOK' ? 'https://www.tiktok.com/@username' :
-                      platform === 'INSTAGRAM' ? 'https://www.instagram.com/username' :
-                      platform === 'XIAOHONGSHU' ? 'https://www.xiaohongshu.com/user/profile/...' :
-                      platform === 'KUAISHOU' ? 'https://www.kuaishou.com/profile/...' :
                       'https://youtube.com/@channel'
                     }
                   />

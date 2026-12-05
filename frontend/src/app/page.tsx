@@ -45,7 +45,7 @@ export default function Home() {
             </div>
             <h3 className="text-xl font-bold mb-3 text-white">Universal Sources</h3>
             <p className="text-slate-400 leading-relaxed">
-              Seamlessly monitor YouTube, Instagram Reels, and TikTok profiles in real-time.
+              Seamlessly monitor YouTube and TikTok profiles in real-time.
             </p>
           </div>
           
