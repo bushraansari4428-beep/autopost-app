@@ -16,7 +16,6 @@ import {
   Check,
   Shield,
   Globe,
-  Calendar,
   KeyRound,
   Filter,
   X,
@@ -1089,7 +1088,7 @@ export default function FacebookPagesPage() {
                     <div className="h-3 w-24 bg-slate-800 rounded" />
                   </div>
                 </div>
-                <div className="h-44 w-full bg-slate-950/60 rounded-xl" />
+                <div className="h-16 w-full bg-slate-950/60 rounded-xl" />
                 <div className="h-6 w-full bg-slate-800/50 rounded" />
               </div>
             ))
@@ -1202,91 +1201,9 @@ export default function FacebookPagesPage() {
                       )}
                     </div>
 
-                    {/* Structured Key-Value Metadata Box */}
-                    <div className="mx-5 mb-4 rounded-xl bg-slate-950/75 border border-slate-800/80 divide-y divide-slate-800/60 text-xs">
-                      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                        <span className="text-slate-400 font-medium flex items-center gap-1.5 shrink-0">
-                          <Shield className="w-3.5 h-3.5 text-indigo-400" />
-                          <span>Meta Dev App</span>
-                        </span>
-                        <span className="text-indigo-300 font-semibold text-[11px] bg-indigo-500/10 px-2 py-0.5 rounded-md border border-indigo-500/20 truncate max-w-[170px]">
-                          {page.metaAppName || 'Noor (Meta App #1)'}
-                        </span>
-                      </div>
-
-                      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                        <span className="text-slate-400 font-medium flex items-center gap-1.5 shrink-0">
-                          <UserCheck className="w-3.5 h-3.5 text-amber-400" />
-                          <span>Developer ID</span>
-                        </span>
-                        <span className="text-amber-300 font-semibold text-[11px] bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/20 truncate max-w-[170px]">
-                          {page.metaAppOwnerIdName || 'Primary Developer ID'}
-                        </span>
-                      </div>
-
-                      {page.connectedAccountName && (
-                        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                          <span className="text-slate-400 font-medium flex items-center gap-1.5 shrink-0">
-                            <Users className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>Tester FB ID</span>
-                          </span>
-                          <span className="text-emerald-300 font-semibold text-[11px] bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20 truncate max-w-[170px]">
-                            {page.connectedAccountName}
-                          </span>
-                        </div>
-                      )}
-
-                      <div
-                        className="px-3.5 py-2.5 flex items-center justify-between gap-2"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <span className="text-slate-400 font-medium flex items-center gap-1.5 shrink-0">
-                          <Youtube className="w-3.5 h-3.5 text-red-400" />
-                          <span>YouTube Shorts</span>
-                        </span>
-                        <select
-                          value={page.youtubeChannelId || ''}
-                          onChange={(e) => handleLinkYoutubeChannel(page.id, e.target.value || null)}
-                          className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border focus:outline-none cursor-pointer max-w-[170px] truncate transition ${
-                            page.youtubeChannelId
-                              ? 'bg-red-500/15 text-red-300 border-red-500/30'
-                              : 'bg-slate-900 text-slate-400 border-slate-700/80 hover:border-slate-600'
-                          }`}
-                        >
-                          <option value="" className="bg-slate-950 text-slate-400">Not Linked</option>
-                          {page.youtubeChannelId && (
-                            <option value={page.youtubeChannelId} className="bg-slate-950 text-emerald-400 font-bold">
-                              ✓ {page.youtubeChannelName || youtubeChannels.find((c: any) => c.id === page.youtubeChannelId)?.name || 'Linked Channel'}
-                            </option>
-                          )}
-                          {youtubeChannels
-                            .filter((ch: any) => {
-                              if (page.youtubeChannelId === ch.id) return false;
-                              const isLinkedToAnotherPage = pages.some(
-                                (otherPage: any) => otherPage.id !== page.id && otherPage.youtubeChannelId === ch.id
-                              );
-                              return !isLinkedToAnotherPage;
-                            })
-                            .map((ch: any) => (
-                              <option key={ch.id} value={ch.id} className="bg-slate-950 text-white">
-                                {ch.name}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-
-                      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                        <span className="text-slate-400 font-medium flex items-center gap-1.5 shrink-0">
-                          <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                          <span>Attached Date</span>
-                        </span>
-                        <span className="text-slate-200 font-semibold text-[11px] font-mono">
-                          {formattedConnectDate}
-                        </span>
-                      </div>
-
-                      {/* Token Validity Health Bar */}
-                      <div className="px-3.5 py-2.5 space-y-2">
+                    {/* Token Validity Health Box */}
+                    <div className="mx-5 mb-4 rounded-xl bg-slate-950/75 border border-slate-800/80 text-xs">
+                      <div className="px-3.5 py-3 space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-slate-400 font-medium flex items-center gap-1.5">
                             <KeyRound className="w-3.5 h-3.5 text-blue-400" />
