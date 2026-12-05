@@ -2,8 +2,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
   Plus,
-  RefreshCw,
-  Youtube,
   BadgeDollarSign,
   Settings2,
   Pencil,
@@ -46,7 +44,6 @@ export default function FacebookPagesPage() {
   const [pageSearchQuery, setPageSearchQuery] = useState('');
   const [pageStatusFilter, setPageStatusFilter] = useState<'ALL' | 'ACTIVE' | 'CM'>('ALL');
   const [copiedAppId, setCopiedAppId] = useState<string | null>(null);
-  const [isSyncingChannels, setIsSyncingChannels] = useState(false);
 
   const addToast = (message: string, type: 'success' | 'error' | 'info') => {
     const id = Date.now().toString() + Math.random().toString();
@@ -102,9 +99,6 @@ export default function FacebookPagesPage() {
 
   // Content Monetization (CM) Scanner state
   const [isScanningCM, setIsScanningCM] = useState(false);
-
-  // YouTube channels state
-  const [youtubeChannels, setYoutubeChannels] = useState<any[]>([]);
 
   const fetchMetaApps = async () => {
     setLoadingMetaApps(true);
@@ -325,105 +319,6 @@ export default function FacebookPagesPage() {
     }
   };
 
-  const fetchYoutubeChannels = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`/api/pages/youtube-channels?_t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Cache-Control': 'no-cache',
-          'Pragma': 'no-cache',
-        }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setYoutubeChannels(Array.isArray(data) ? data : []);
-      }
-    } catch (err) {
-      console.error('Failed to fetch YouTube channels:', err);
-    }
-  };
-
-  const handleLinkYoutubeChannel = async (targetPageId: string, youtubeChannelId: string | null) => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`/api/pages/${targetPageId}/link-youtube`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({ youtubeChannelId })
-      });
-      if (res.ok) {
-        const matched = youtubeChannels.find((c: any) => c.id === youtubeChannelId);
-        setPages(prev =>
-          prev.map(p => {
-            if (p.id === targetPageId) {
-              return { ...p, youtubeChannelId: youtubeChannelId || null, youtubeChannelName: matched ? matched.name : null };
-            }
-            if (youtubeChannelId && p.youtubeChannelId === youtubeChannelId) {
-              return { ...p, youtubeChannelId: null, youtubeChannelName: null };
-            }
-            return p;
-          })
-        );
-        addToast(
-          youtubeChannelId && matched
-            ? `Linked to YouTube: ${matched.name}`
-            : 'YouTube channel unlinked',
-          'success'
-        );
-        fetchPages();
-      } else {
-        addToast('Failed to update YouTube link', 'error');
-      }
-    } catch (err: any) {
-      addToast(`Error: ${err.message}`, 'error');
-    }
-  };
-
-  const handleAutoLinkYoutube = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch('/api/pages/auto-link-youtube', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Cache-Control': 'no-cache',
-        }
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        addToast(
-          data.linkedCount > 0
-            ? `Auto-linked ${data.linkedCount} page(s) to matching YouTube channels`
-            : 'All matching YouTube channels are already linked',
-          'success'
-        );
-        await fetchPages();
-        await fetchYoutubeChannels();
-      }
-    } catch (err: any) {
-      addToast(`Error: ${err.message}`, 'error');
-    }
-  };
-
-  const handleSyncChannels = async () => {
-    setIsSyncingChannels(true);
-    try {
-      addToast('Syncing YouTube channels & pages...', 'info');
-      await fetchYoutubeChannels();
-      await fetchPages();
-      addToast('YouTube channels synced successfully!', 'success');
-    } catch (err: any) {
-      addToast(`Sync error: ${err.message}`, 'error');
-    } finally {
-      setIsSyncingChannels(false);
-    }
-  };
-
   const fetchPages = async () => {
     try {
       const token = localStorage.getItem('token');
@@ -439,7 +334,6 @@ export default function FacebookPagesPage() {
         const data = await res.json();
         setPages(data);
       }
-      fetchYoutubeChannels();
     } catch (err) {
       console.error('Failed to fetch pages:', err);
     } finally {
@@ -450,7 +344,6 @@ export default function FacebookPagesPage() {
   useEffect(() => {
     fetchPages();
     fetchMetaApps();
-    fetchYoutubeChannels();
 
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
@@ -550,9 +443,7 @@ export default function FacebookPagesPage() {
   // Summary metrics for the top KPI bar
   const summaryStats = useMemo(() => {
     const activeCount = pages.filter((p: any) => p.status === 'ACTIVE').length;
-    const cmCount = pages.filter((p: any) => p.hasContentMonetization).length;
-    const ytCount = pages.filter((p: any) => !!p.youtubeChannelId).length;
-    return { activeCount, cmCount, ytCount };
+    return { activeCount };
   }, [pages]);
 
   const activeFilterApp = useMemo(() => {
@@ -605,14 +496,14 @@ export default function FacebookPagesPage() {
           </div>
 
           {/* Primary Connection Cluster */}
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center shrink-0">
             {/* Segmented Meta App Selector + 1-Click Connect */}
             <div className="flex items-center bg-slate-900/95 border border-blue-500/40 rounded-xl p-1 shadow-lg shadow-blue-950/40">
               {metaApps.length > 0 && (
                 <select
                   value={selectedOAuthAppId}
                   onChange={(e) => setSelectedOAuthAppId(e.target.value)}
-                  className="h-8 bg-slate-950 text-blue-300 text-xs font-semibold px-3 rounded-lg border border-slate-800 focus:outline-none focus:border-blue-500 mr-1.5 cursor-pointer max-w-[230px] sm:max-w-[280px] truncate"
+                  className="h-8 bg-slate-950 text-blue-300 text-xs font-semibold px-3 rounded-lg border border-slate-800 focus:outline-none focus:border-blue-500 mr-1.5 cursor-pointer max-w-[210px] sm:max-w-[260px] truncate"
                   title="Select which Meta Developer App to connect your Facebook ID with"
                 >
                   {metaApps.map((app: any) => (
@@ -643,19 +534,11 @@ export default function FacebookPagesPage() {
                 )}
               </button>
             </div>
-
-            <button
-              onClick={() => setShowModal(true)}
-              className="h-10 px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white font-semibold text-xs sm:text-sm shadow-lg shadow-[#1877F2]/25 transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Single Page</span>
-            </button>
           </div>
         </div>
 
         {/* Unified KPI Overview & Operations Command Bar */}
-        <div className="bg-slate-900/75 backdrop-blur-xl border border-slate-800/90 rounded-2xl px-4 py-3 shadow-lg flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="bg-slate-900/75 backdrop-blur-xl border border-slate-800/90 rounded-2xl px-4 py-3 shadow-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           {/* Left: Executive Metrics Strip */}
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
             <div className="flex items-center gap-2">
@@ -672,22 +555,10 @@ export default function FacebookPagesPage() {
                 {summaryStats.activeCount} Active
               </span>
             </div>
-            <div className="hidden sm:block w-px h-4 bg-slate-800" />
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-amber-400" />
-              <span className="text-slate-400 font-medium">CM Unlocked</span>
-              <span className="text-amber-300 font-bold font-mono">{summaryStats.cmCount}</span>
-            </div>
-            <div className="hidden sm:block w-px h-4 bg-slate-800" />
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-red-400" />
-              <span className="text-slate-400 font-medium">YT Linked</span>
-              <span className="text-red-300 font-bold font-mono">{summaryStats.ytCount}</span>
-            </div>
           </div>
 
           {/* Right: Operations Toolbar */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               onClick={handleScanMonetization}
               disabled={isScanningCM}
@@ -703,25 +574,12 @@ export default function FacebookPagesPage() {
             </button>
 
             <button
-              onClick={handleSyncChannels}
-              disabled={isSyncingChannels}
-              className="h-9 px-3.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 hover:border-slate-600 text-slate-200 font-semibold text-xs transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
-              title="Refresh YouTube channels and pages from database"
+              onClick={() => setShowModal(true)}
+              className="h-9 px-3.5 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white font-semibold text-xs shadow-md shadow-[#1877F2]/25 transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <RefreshCw className={`w-3.5 h-3.5 text-blue-400 ${isSyncingChannels ? 'animate-spin' : ''}`} />
-              <span>Sync Channels</span>
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Single Page</span>
             </button>
-
-            {youtubeChannels.length > 0 && (
-              <button
-                onClick={handleAutoLinkYoutube}
-                className="h-9 px-3.5 rounded-xl bg-red-600/15 hover:bg-red-600/25 border border-red-500/35 text-red-300 font-semibold text-xs transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                title="Automatically link Facebook Pages to matching YouTube Channels"
-              >
-                <Youtube className="w-3.5 h-3.5 text-red-400" />
-                <span>Auto-Link YouTube</span>
-              </button>
-            )}
           </div>
         </div>
       </header>
@@ -732,14 +590,9 @@ export default function FacebookPagesPage() {
       <section className="bg-slate-900/75 backdrop-blur-xl border border-slate-800/90 rounded-2xl p-5 sm:p-6 shadow-2xl space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
           <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="px-2.5 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-[10px] font-bold uppercase tracking-widest">
-                Multi-App Load Balancer
-              </span>
-              <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
-                Meta Developer Apps & Connected Pages
-              </h2>
-            </div>
+            <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
+              Meta Developer Apps & Connected Pages
+            </h2>
             <p className="text-xs text-slate-400">
               See which Facebook ID each Meta Developer App is built on, rename IDs anytime, and track how many running pages are linked to each app.
             </p>
