@@ -19,6 +19,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { TiktokYoutubeModule } from './tiktok-youtube/tiktok-youtube.module';
 import { WhatsappModule } from './whatsapp/whatsapp.module';
 import { PromptsModule } from './prompts/prompts.module';
+import { TwitterModule } from './twitter/twitter.module';
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { PromptsModule } from './prompts/prompts.module';
     TiktokYoutubeModule,
     WhatsappModule,
     PromptsModule,
+    TwitterModule,
   ],
   controllers: [AppController, WebhooksController],
   providers: [AppService],

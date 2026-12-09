@@ -178,6 +178,102 @@ export class FacebookService {
   }
 
   /**
+   * Upload and publish 1 to 4 photos (single photo or multi-photo post) to a Facebook Page.
+   */
+  async uploadMultiplePhotos(
+    pageId: string,
+    accessToken: string,
+    images: Array<{ buffer: Buffer; filename: string }>,
+    caption?: string,
+  ): Promise<{ id: string; post_id?: string }> {
+    if (!images.length) {
+      throw new Error('At least one image is required');
+    }
+    if (images.length === 1) {
+      return this.uploadPhoto(pageId, accessToken, images[0].buffer, caption, images[0].filename);
+    }
+
+    this.logger.log(`Uploading ${images.length} photos to Facebook Page ID: ${pageId}`);
+    const photosUrl = `${this.graphApiBase}/${pageId}/photos`;
+    const feedUrl = `${this.graphApiBase}/${pageId}/feed`;
+    const mediaFbids: string[] = [];
+
+    for (const img of images.slice(0, 4)) {
+      const formData = new FormData();
+      formData.append('access_token', accessToken);
+      formData.append('published', 'false');
+
+      let mimeType = 'image/jpeg';
+      const lower = img.filename.toLowerCase();
+      if (lower.endsWith('.png')) mimeType = 'image/png';
+      else if (lower.endsWith('.webp')) mimeType = 'image/webp';
+
+      formData.append(
+        'source',
+        new Blob([new Uint8Array(img.buffer)], { type: mimeType }),
+        img.filename,
+      );
+
+      const resp = await fetch(photosUrl, { method: 'POST', body: formData });
+      const data = await resp.json();
+      if (!resp.ok || data.error || !data.id) {
+        this.logger.error(`Error uploading unpublished photo: ${JSON.stringify(data.error || data)}`);
+        throw new Error(data.error?.message || 'Failed to stage multi-photo upload');
+      }
+      mediaFbids.push(String(data.id));
+    }
+
+    const feedParams = new URLSearchParams();
+    feedParams.append('access_token', accessToken);
+    if (caption && caption.trim()) {
+      feedParams.append('message', caption.trim());
+    }
+    mediaFbids.forEach((mediaId, idx) => {
+      feedParams.append(`attached_media[${idx}]`, JSON.stringify({ media_fbid: mediaId }));
+    });
+
+    const feedResp = await fetch(feedUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: feedParams.toString(),
+    });
+    const feedData = await feedResp.json();
+    if (!feedResp.ok || feedData.error) {
+      this.logger.error(`Error publishing multi-photo post: ${JSON.stringify(feedData.error)}`);
+      throw new Error(feedData.error?.message || 'Failed to publish multi-photo post');
+    }
+
+    this.logger.log(`Successfully published multi-photo post. FB Post ID: ${feedData.id}`);
+    return { id: String(feedData.id), post_id: String(feedData.id) };
+  }
+
+  /**
+   * Publish a text-only post to a Facebook Page feed.
+   */
+  async publishTextPost(
+    pageId: string,
+    accessToken: string,
+    message: string,
+  ): Promise<{ id: string }> {
+    const clean = (message || '').trim();
+    if (!clean) {
+      throw new Error('Post message cannot be empty');
+    }
+    const url = `${this.graphApiBase}/${pageId}/feed`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ access_token: accessToken, message: clean }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || data.error) {
+      this.logger.error(`Error publishing text post: ${JSON.stringify(data.error)}`);
+      throw new Error(data.error?.message || 'Failed to publish text post to Facebook');
+    }
+    return { id: String(data.id) };
+  }
+
+  /**
    * A helper method to fetch Page details to verify the access token.
    */
   async verifyPageToken(pageId: string, accessToken: string): Promise<any> {

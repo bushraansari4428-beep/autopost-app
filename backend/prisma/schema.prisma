@@ -28,6 +28,8 @@ model User {
   youtubeChannels       YoutubeChannel[]
   tiktokYoutubeMappings TiktokYoutubeMapping[]
   whatsappConfig        WhatsAppConfig?
+  twitterConfig         TwitterConfig?
+  twitterAccounts       TwitterAccount[]
   deviceId              String?
   createdAt             DateTime       @default(now())
 }
@@ -48,6 +50,7 @@ model FacebookPage {
   user             User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
   mappings         Mapping[]
   uploads          UploadHistory[]
+  twitterRoutes    TwitterPageRoute[]
   
   // Kept to avoid Prisma data loss errors during deployment
   driveFolderId    String?
@@ -304,6 +307,84 @@ model MetaDeveloperApp {
   userId      String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+model TwitterConfig {
+  id                String    @id @default(uuid())
+  userId            String    @unique
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cookieHeader      String?
+  sessionValid      Boolean   @default(false)
+  engineRunning     Boolean   @default(true)
+  minCycleSec       Int       @default(600)
+  maxCycleSec       Int       @default(700)
+  minAccountGapSec  Int       @default(600)
+  maxAccountGapSec  Int       @default(700)
+  ignoreRetweets    Boolean   @default(true)
+  ignoreReplies     Boolean   @default(true)
+  ignoreQuotes      Boolean   @default(false)
+  stripTcoLinks     Boolean   @default(true)
+  requireImages     Boolean   @default(true)
+  cooldownUntil     DateTime?
+  cooldownReason    String?
+  consecutiveBlocks Int       @default(0)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+}
+
+model TwitterAccount {
+  id            String             @id @default(uuid())
+  userId        String
+  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  username      String
+  profileUrl    String
+  xUserId       String?
+  isActive      Boolean            @default(true)
+  status        String             @default("pending")
+  errorMessage  String?
+  lastCheckedAt DateTime?
+  routes        TwitterPageRoute[]
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@unique([userId, username])
+}
+
+model TwitterPageRoute {
+  id               String               @id @default(uuid())
+  twitterAccountId String
+  twitterAccount   TwitterAccount       @relation(fields: [twitterAccountId], references: [id], onDelete: Cascade)
+  facebookPageId   String
+  facebookPage     FacebookPage         @relation(fields: [facebookPageId], references: [id], onDelete: Cascade)
+  isActive         Boolean              @default(true)
+  isSeeded         Boolean              @default(false)
+  appendHashtags   Boolean              @default(false)
+  defaultHashtags  String?
+  posts            TwitterPostHistory[]
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  @@unique([twitterAccountId, facebookPageId])
+}
+
+model TwitterPostHistory {
+  id              String           @id @default(uuid())
+  routeId         String
+  route           TwitterPageRoute @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  facebookPageId  String
+  twitterUsername String
+  fbPageName      String
+  tweetId         String
+  caption         String?
+  imageCount      Int              @default(0)
+  imageUrls       Json?
+  status          String
+  fbPostId        String?
+  errorMessage    String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@unique([tweetId, facebookPageId])
 }
 
 
