@@ -95,6 +95,7 @@ export default function XPosterPage() {
     maxCycleSec: 700,
     minAccountGapSec: 600,
     maxAccountGapSec: 700,
+    postGapSec: 120,
     ignoreRetweets: true,
     ignoreReplies: true,
     ignoreQuotes: false,
@@ -133,6 +134,7 @@ export default function XPosterPage() {
             maxCycleSec: data.config.maxCycleSec ?? 700,
             minAccountGapSec: data.config.minAccountGapSec ?? 600,
             maxAccountGapSec: data.config.maxAccountGapSec ?? 700,
+            postGapSec: data.config.postGapSec ?? 120,
             ignoreRetweets: Boolean(data.config.ignoreRetweets),
             ignoreReplies: Boolean(data.config.ignoreReplies),
             ignoreQuotes: Boolean(data.config.ignoreQuotes),
@@ -1107,6 +1109,16 @@ export default function XPosterPage() {
                     min={30}
                     value={settingsForm.maxAccountGapSec}
                     onChange={(e) => setSettingsForm({ ...settingsForm, maxAccountGapSec: Number(e.target.value) })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs text-slate-400 mb-1">Post Sequence Gap (sec)</label>
+                  <input
+                    type="number"
+                    min={10}
+                    value={settingsForm.postGapSec}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, postGapSec: Number(e.target.value) })}
                     className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
                   />
                 </div>

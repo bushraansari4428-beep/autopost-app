@@ -320,6 +320,7 @@ model TwitterConfig {
   maxCycleSec       Int       @default(700)
   minAccountGapSec  Int       @default(600)
   maxAccountGapSec  Int       @default(700)
+  postGapSec        Int       @default(120)
   ignoreRetweets    Boolean   @default(true)
   ignoreReplies     Boolean   @default(true)
   ignoreQuotes      Boolean   @default(false)

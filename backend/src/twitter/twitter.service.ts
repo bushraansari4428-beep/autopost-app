@@ -133,6 +133,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       maxCycleSec: cfg.maxCycleSec,
       minAccountGapSec: cfg.minAccountGapSec,
       maxAccountGapSec: cfg.maxAccountGapSec,
+      postGapSec: cfg.postGapSec ?? 120,
       ignoreRetweets: cfg.ignoreRetweets,
       ignoreReplies: cfg.ignoreReplies,
       ignoreQuotes: cfg.ignoreQuotes,
@@ -225,11 +226,12 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const intFields = ['minCycleSec', 'maxCycleSec', 'minAccountGapSec', 'maxAccountGapSec'] as const;
+    const intFields = ['minCycleSec', 'maxCycleSec', 'minAccountGapSec', 'maxAccountGapSec', 'postGapSec'] as const;
     for (const f of intFields) {
       if (body[f] !== undefined) {
         const val = parseInt(String(body[f]), 10);
-        if (!Number.isNaN(val) && val >= 30) {
+        const minAllowed = f === 'postGapSec' ? 10 : 30;
+        if (!Number.isNaN(val) && val >= minAllowed) {
           data[f] = val;
         }
       }
@@ -761,7 +763,8 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       });
       const existingSet = new Set(existingRows.map((r) => `${r.tweetId}:${r.facebookPageId}`));
 
-      for (const tweet of tweets) {
+      for (let tIdx = 0; tIdx < tweets.length; tIdx++) {
+        const tweet = tweets[tIdx];
         const targetRoutes = seededRoutes.filter(
           (r) => !existingSet.has(`${tweet.tweetId}:${r.facebookPageId}`),
         );
@@ -772,6 +775,12 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
         posted += counts.posted;
         skipped += counts.skipped;
         failed += counts.failed;
+
+        // Sequence gap between consecutive actual Facebook uploads
+        if (counts.posted > 0 && tIdx < tweets.length - 1) {
+          const gapMs = Math.max(10, cfg.postGapSec ?? 120) * 1000;
+          await new Promise((resolve) => setTimeout(resolve, gapMs));
+        }
       }
     }
 
