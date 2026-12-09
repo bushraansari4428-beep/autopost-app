@@ -170,23 +170,22 @@ export default function Dashboard() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">Dashboard Overview</h1>
-          <p className="text-slate-400 text-xs sm:text-sm mt-1">Live metrics, real-time activity and automation pipelines.</p>
         </div>
         <div className="flex items-center gap-2.5">
           <button 
             onClick={handleClearFailed}
             disabled={isClearing}
-            className="px-3.5 py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 border border-rose-500/30 rounded-xl text-xs font-semibold shadow-sm transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            className="px-3.5 py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 border border-rose-500/30 rounded-xl text-xs font-semibold uppercase tracking-wider shadow-sm transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>{isClearing ? 'Clearing...' : 'Clear Failed Logs'}</span>
+            <span>{isClearing ? 'CLEARING...' : 'CLEAR'}</span>
           </button>
           <button 
             onClick={() => { setLoading(true); fetchDashboardData(); }}
-            className="px-3.5 py-2 bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 hover:text-white border border-slate-700 rounded-xl text-xs font-semibold shadow-sm transition-all flex items-center gap-2 cursor-pointer"
+            className="px-3.5 py-2 bg-slate-800/80 hover:bg-slate-700/80 text-slate-200 hover:text-white border border-slate-700 rounded-xl text-xs font-semibold uppercase tracking-wider shadow-sm transition-all flex items-center gap-2 cursor-pointer"
           >
             <RotateCw className={`w-3.5 h-3.5 text-blue-400 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh Stats</span>
+            <span>REFRESH</span>
           </button>
         </div>
       </div>
@@ -237,7 +236,7 @@ export default function Dashboard() {
         <div className="relative overflow-hidden p-5 bg-slate-900/60 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-xl hover:border-slate-700 transition-all group">
           <div className="absolute top-0 right-0 -mr-6 -mt-6 w-24 h-24 rounded-full bg-slate-500/10 blur-2xl group-hover:bg-slate-500/20 transition-all"></div>
           <div className="flex items-center justify-between text-slate-400">
-            <span className="text-xs font-semibold uppercase tracking-wider">Total Sources</span>
+            <span className="text-xs font-semibold uppercase tracking-wider">SOURCES</span>
             <div className="p-2 bg-slate-800/80 rounded-xl text-slate-400 group-hover:text-white transition-colors">
               <Layers className="w-4 h-4" />
             </div>
@@ -251,7 +250,7 @@ export default function Dashboard() {
         <div className="relative overflow-hidden p-5 bg-slate-900/60 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-xl hover:border-blue-500/40 transition-all group">
           <div className="absolute top-0 right-0 -mr-6 -mt-6 w-24 h-24 rounded-full bg-blue-500/15 blur-2xl group-hover:bg-blue-500/25 transition-all"></div>
           <div className="flex items-center justify-between text-slate-400">
-            <span className="text-xs font-semibold uppercase tracking-wider">Connected FB Pages</span>
+            <span className="text-xs font-semibold uppercase tracking-wider">PAGES</span>
             <div className="p-2 bg-blue-500/15 rounded-xl text-blue-400 group-hover:text-blue-300 transition-colors">
               <Globe className="w-4 h-4" />
             </div>
@@ -279,7 +278,7 @@ export default function Dashboard() {
         <div className="relative overflow-hidden p-5 bg-slate-900/60 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-xl hover:border-rose-500/40 transition-all group">
           <div className="absolute top-0 right-0 -mr-6 -mt-6 w-24 h-24 rounded-full bg-rose-500/15 blur-2xl group-hover:bg-rose-500/25 transition-all"></div>
           <div className="flex items-center justify-between text-slate-400">
-            <span className="text-xs font-semibold uppercase tracking-wider">Failed Uploads</span>
+            <span className="text-xs font-semibold uppercase tracking-wider">FAILED</span>
             <div className="p-2 bg-rose-500/15 rounded-xl text-rose-400 group-hover:text-rose-300 transition-colors">
               <AlertCircle className="w-4 h-4" />
             </div>

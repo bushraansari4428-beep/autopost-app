@@ -126,7 +126,7 @@ export default function DashboardLayout({
     { name: 'Sources', href: '/dashboard/sources', icon: Layers },
     { name: 'Facebook Pages', href: '/dashboard/pages', icon: Globe },
     { name: 'Mappings', href: '/dashboard/mappings', icon: Workflow },
-    { name: 'X Auto-Post', href: '/dashboard/x-poster', icon: Repeat },
+    { name: 'X AutoPost', href: '/dashboard/x-poster', icon: Repeat },
     { name: 'Upload to Cloud', href: '/dashboard/upload', icon: CloudUpload },
     { name: 'Upload History', href: '/dashboard/history', icon: History },
   ];

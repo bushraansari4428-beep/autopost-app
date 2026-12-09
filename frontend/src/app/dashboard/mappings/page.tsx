@@ -55,8 +55,8 @@ export default function MappingsPage() {
       if (res.ok) {
         addToast(
           newStatus === 'ACTIVE' 
-            ? 'Mapping turned ON (Active) - low video warnings enabled' 
-            : 'Mapping turned OFF (Paused) - warnings & automation disabled', 
+            ? 'Mapping turned ON' 
+            : 'Mapping turned OFF', 
           'success'
         );
       } else {
@@ -268,12 +268,17 @@ export default function MappingsPage() {
             <div key={mapping.id} className="p-5 bg-gray-800/40 border border-gray-700/50 rounded-2xl hover:bg-gray-800/60 hover:border-gray-600/70 transition-all mb-4 last:mb-0 shadow-lg shadow-black/20 flex flex-col gap-4">
               
               {/* Tier 1: Header (Source -> Destination & Actions) */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 min-w-0">
                 {/* Route Pipeline */}
-                <div className="flex items-center gap-3 sm:gap-4 shrink-0">
-                  <div className="min-w-[130px]">
+                <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1 overflow-hidden">
+                  <div className="min-w-0 flex-1 max-w-[44%]">
                     <span className="block text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-0.5">Source</span>
-                    <span className="font-bold text-white truncate block text-sm leading-tight" title={mapping.source?.name}>{mapping.source?.name || 'Unknown'}</span>
+                    <span
+                      className={`font-bold text-white truncate block leading-tight ${(mapping.source?.name || '').length > 26 ? 'text-xs' : 'text-sm'}`}
+                      title={mapping.source?.name}
+                    >
+                      {mapping.source?.name || 'Unknown'}
+                    </span>
                     <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-md border mt-1 uppercase tracking-wide ${
                       mapping.source?.platform === 'MEGA_CLOUD'
                         ? 'text-blue-400 bg-blue-500/10 border-blue-500/20'
@@ -287,15 +292,20 @@ export default function MappingsPage() {
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
                   </div>
                   
-                  <div className="min-w-[130px]">
+                  <div className="min-w-0 flex-1 max-w-[44%]">
                     <span className="block text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-0.5">Destination</span>
-                    <span className="font-bold text-[#1877F2] truncate block text-sm leading-tight" title={mapping.facebookPage?.name}>{mapping.facebookPage?.name || 'Unknown'}</span>
+                    <span
+                      className={`font-bold text-[#1877F2] truncate block leading-tight ${(mapping.facebookPage?.name || '').length > 22 ? 'text-xs' : 'text-sm'}`}
+                      title={mapping.facebookPage?.name}
+                    >
+                      {mapping.facebookPage?.name || 'Unknown'}
+                    </span>
                     <span className="inline-block text-[10px] font-medium text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-md border border-blue-500/20 mt-1">Facebook Page</span>
                   </div>
                 </div>
 
                 {/* Status & Actions */}
-                <div className="flex items-center gap-2.5 shrink-0 self-start sm:self-center">
+                <div className="flex items-center gap-2.5 shrink-0 self-start lg:self-center">
                   {/* Interactive ON / OFF Status Toggle */}
                   <button
                     type="button"
@@ -306,14 +316,14 @@ export default function MappingsPage() {
                         ? 'bg-slate-800/90 hover:bg-slate-750 text-slate-400 hover:text-slate-200 border-slate-700 hover:border-slate-600'
                         : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 hover:text-emerald-300 border-emerald-500/30 hover:border-emerald-500/50 shadow-emerald-500/10'
                     }`}
-                    title={mapping.status === 'PAUSED' ? 'Click to Turn ON (Enable Automation & Low Video Warnings)' : 'Click to Turn OFF (Pause Automation & Disable Warnings)'}
+                    title={mapping.status === 'PAUSED' ? 'Click to Turn ON' : 'Click to Turn OFF'}
                   >
                     <div className={`w-2 h-2 rounded-full transition-all ${
                       mapping.status === 'PAUSED' 
                         ? 'bg-slate-500' 
                         : 'bg-emerald-400 animate-pulse shadow-sm shadow-emerald-400/50'
                     }`}></div>
-                    <span>{mapping.status === 'PAUSED' ? 'OFF (PAUSED)' : 'ON (ACTIVE)'}</span>
+                    <span>{mapping.status === 'PAUSED' ? 'OFF' : 'ON'}</span>
                   </button>
                   
                   <button 
@@ -411,7 +421,6 @@ export default function MappingsPage() {
                     #
                   </span>
                   <span>Custom Hashtags:</span>
-                  <span className="text-[11px] text-gray-500 font-normal hidden md:inline">(Appended with video caption on Facebook)</span>
                 </div>
                 <div className="flex items-center gap-2 flex-1 max-w-xl">
                   <input 

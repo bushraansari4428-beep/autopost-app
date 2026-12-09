@@ -144,7 +144,7 @@ export default function XPosterPage() {
         }
       }
     } catch {
-      if (!silent) addToast('Failed to load X Auto-Post data', 'error');
+      if (!silent) addToast('Failed to load X AutoPost data', 'error');
     } finally {
       if (!silent) setLoading(false);
     }
@@ -452,7 +452,7 @@ export default function XPosterPage() {
       {/* Minimal Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <h1 className="text-2xl font-bold text-white tracking-tight">X Auto-Post</h1>
+          <h1 className="text-2xl font-bold text-white tracking-tight">X AutoPost</h1>
           {workerStateBadge()}
         </div>
 
