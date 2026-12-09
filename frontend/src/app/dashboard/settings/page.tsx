@@ -289,7 +289,7 @@ export default function SettingsPage() {
                     </span>
                   </div>
                   <p className="text-xs text-gray-400 mt-1 leading-relaxed">
-                    Upload fail hone, token disconnect hone, ya Auto Bulk Downloader / Video Generator me video process/fail hone par foran WhatsApp message milega. Mega Cloud low-stock alerts din me 3 dafa (7 AM, 12 PM, 5 PM) bheje jaate hain.
+                    Upload fail hone, scheduled slot miss hone, ya token disconnect hone par foran WhatsApp message milega. Mega Cloud low-stock alerts din me 3 dafa (7 AM, 12 PM, 5 PM) bheje jaate hain.
                   </p>
                 </div>
               </div>

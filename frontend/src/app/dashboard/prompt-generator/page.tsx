@@ -8,7 +8,6 @@ import {
   RotateCcw,
   Download,
   Copy,
-  Server,
   CheckCircle2,
   AlertCircle,
   FileText,
@@ -16,7 +15,6 @@ import {
   Film,
   Compass,
   Layers,
-  Send,
   Check,
   Loader2,
   Terminal,
@@ -140,12 +138,8 @@ export default function PromptGeneratorPage() {
   const [copiedSceneIdx, setCopiedSceneIdx] = useState<number | null>(null);
   const [activeTab, setActiveTab] = useState<'blueprint' | 'elements'>('blueprint');
 
-  // Custom File Name & VPS Modal state
+  // Custom File Name state
   const [customFileName, setCustomFileName] = useState<string>('');
-  const [showVpsModal, setShowVpsModal] = useState<boolean>(false);
-  const [vpsUrl, setVpsUrl] = useState<string>('');
-  const [isSendingToVps, setIsSendingToVps] = useState<boolean>(false);
-  const [vpsSuccessMsg, setVpsSuccessMsg] = useState<string>('');
 
   const stopSignalRef = useRef<boolean>(false);
   const outputBoxRef = useRef<HTMLDivElement>(null);
@@ -154,9 +148,8 @@ export default function PromptGeneratorPage() {
   // Ensure Master Prompt starts completely empty on fresh open (remove any legacy cached prompt)
   useEffect(() => {
     localStorage.removeItem('last_master_prompt');
+    localStorage.removeItem('vps_video_generator_url');
     setMasterPrompt('');
-    const savedVps = localStorage.getItem('vps_video_generator_url');
-    if (savedVps) setVpsUrl(savedVps);
   }, []);
 
   const detectedConceptsCount = React.useMemo(() => {
@@ -339,16 +332,6 @@ export default function PromptGeneratorPage() {
     URL.revokeObjectURL(url);
   };
 
-  const handleSendTestBatchToVps = () => {
-    if (!videoAnalysisResult?.testPrompts || videoAnalysisResult.testPrompts.length === 0) return;
-    setPrompts(videoAnalysisResult.testPrompts);
-    if (videoAnalysisResult.matrix) {
-      setMatrix(videoAnalysisResult.matrix);
-    }
-    setVpsSuccessMsg('');
-    setShowVpsModal(true);
-  };
-
   // ---------------- 📝 DIRECT PROMPT GENERATOR ACTIONS ----------------
   const handleStartGeneration = async () => {
     if (!masterPrompt.trim()) {
@@ -527,45 +510,6 @@ export default function PromptGeneratorPage() {
     await navigator.clipboard.writeText(text.trim());
     setCopiedSceneIdx(idx);
     setTimeout(() => setCopiedSceneIdx(null), 2000);
-  };
-
-  const handleSendToVps = async () => {
-    if (prompts.length === 0) {
-      setErrorMessage('Please generate prompts before transferring to VPS!');
-      return;
-    }
-    setIsSendingToVps(true);
-    setVpsSuccessMsg('');
-
-    if (vpsUrl.trim()) {
-      localStorage.setItem('vps_video_generator_url', vpsUrl.trim());
-    }
-
-    const filename = getResolvedFilename(prompts.length);
-    const textContent = formatPromptsText(prompts);
-
-    try {
-      const res = await fetch(`${BACKEND_URL}/prompts/push-to-vps`, {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          filename,
-          content: textContent,
-          vpsUrl: vpsUrl.trim() || undefined
-        })
-      });
-
-      const data = await res.json();
-      if (data.success) {
-        setVpsSuccessMsg(data.message || `File "${filename}" sent directly to VPS (/home/ubuntu/Auto_Bulk_Video_Generator/prompts/master/${filename})!`);
-      } else {
-        setErrorMessage(data.message || 'VPS transfer encountered an issue.');
-      }
-    } catch (e: any) {
-      setErrorMessage(`Transfer error: ${e.message}`);
-    } finally {
-      setIsSendingToVps(false);
-    }
   };
 
   const progressPercent = Math.min(100, Math.round((prompts.length / targetCount) * 100));
@@ -1067,15 +1011,6 @@ export default function PromptGeneratorPage() {
                         </>
                       )}
                     </button>
-
-                    <button
-                      type="button"
-                      onClick={handleSendTestBatchToVps}
-                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold hover:bg-emerald-600/40 transition-colors shrink-0"
-                    >
-                      <Server className="w-3.5 h-3.5" />
-                      <span>Send to VPS</span>
-                    </button>
                   </div>
                 </div>
 
@@ -1125,7 +1060,7 @@ export default function PromptGeneratorPage() {
                 {/* Final 1-Click Expansion Callout */}
                 <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="text-xs text-slate-400">
-                    Verified this concept? Ready to scale directly into your VPS Auto Bulk Video Generator pipeline.
+                    Verified this concept? Expand directly to 500 unique prompts.
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -1461,7 +1396,7 @@ export default function PromptGeneratorPage() {
                 </div>
               )}
 
-              {/* File Rename Input + Action Bar: Download, Copy, Send to VPS */}
+              {/* File Rename Input + Action Bar: Download, Copy */}
               <div className="pt-1 space-y-2.5">
                 <div className="flex items-center gap-2 bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2">
                   <FileText className="w-4 h-4 text-blue-400 shrink-0" />
@@ -1508,19 +1443,6 @@ export default function PromptGeneratorPage() {
                         <span>Copy All</span>
                       </>
                     )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setVpsSuccessMsg('');
-                      setShowVpsModal(true);
-                    }}
-                    disabled={prompts.length === 0}
-                    className="ml-auto flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-500/20 transition-all disabled:opacity-40"
-                  >
-                    <Server className="w-3.5 h-3.5" />
-                    <span>Send to VPS</span>
                   </button>
                 </div>
               </div>
@@ -1668,99 +1590,6 @@ export default function PromptGeneratorPage() {
                   )}
                 </div>
               )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ============================================================== */}
-      {/* 🚀 VPS TRANSFER MODAL                                          */}
-      {/* ============================================================== */}
-      {showVpsModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-emerald-500/10 rounded-xl border border-emerald-500/20">
-                  <Server className="w-5 h-5 text-emerald-400" />
-                </div>
-                <div>
-                  <h3 className="text-lg font-bold text-white">
-                    Send Prompts File to VPS
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Rename & send directly to Auto Bulk Video Generator on your VPS
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowVpsModal(false)}
-                className="text-slate-400 hover:text-white p-1"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs font-semibold text-slate-300 block mb-1.5">
-                  File Name (.txt)
-                </label>
-                <div className="flex items-center bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 focus-within:ring-2 focus-within:ring-emerald-500/50">
-                  <input
-                    type="text"
-                    value={customFileName}
-                    onChange={e => setCustomFileName(e.target.value)}
-                    placeholder={getResolvedFilename(prompts.length).replace(/\.txt$/i, '')}
-                    className="flex-1 bg-transparent text-xs text-slate-200 placeholder-slate-500 focus:outline-none font-mono"
-                  />
-                  <span className="text-xs font-mono text-slate-400 ml-2">.txt</span>
-                </div>
-                <p className="text-[11px] text-slate-500 mt-1.5">
-                  Saves directly to: <code className="text-emerald-400">/home/ubuntu/Auto_Bulk_Video_Generator/prompts/master/{getResolvedFilename(prompts.length)}</code>
-                </p>
-              </div>
-
-              <div className="bg-slate-950/70 p-3 rounded-xl border border-slate-800/80 text-xs text-slate-400 space-y-1">
-                <p><strong>File Name:</strong> <span className="text-slate-200 font-mono">{getResolvedFilename(prompts.length)}</span></p>
-                <p><strong>Total Prompts:</strong> {prompts.length}</p>
-                <p><strong>Format:</strong> PROMPT 1 ... PROMPT {prompts.length} (.txt)</p>
-              </div>
-
-              {vpsSuccessMsg && (
-                <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-xs text-emerald-400 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>{vpsSuccessMsg}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={() => setShowVpsModal(false)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 transition-colors"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={handleSendToVps}
-                disabled={isSendingToVps}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-500/25 transition-all disabled:opacity-50"
-              >
-                {isSendingToVps ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Sending to VPS...</span>
-                  </>
-                ) : (
-                  <>
-                    <Send className="w-4 h-4" />
-                    <span>Send to VPS Now</span>
-                  </>
-                )}
-              </button>
             </div>
           </div>
         </div>

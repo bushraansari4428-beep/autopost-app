@@ -11,62 +11,9 @@ export class WhatsappService implements OnModuleInit {
   private readonly sentStockAlertSlots = new Set<string>();
   private readonly missedSlotAlerts = new Set<string>();
   private readonly tokenAlertedPages = new Set<string>();
-  private readonly lowPromptAlertedKeys = new Set<string>();
   private isCheckingAlerts = false;
   private isCheckingReports = false;
   private lastTokenCheckTime = 0;
-
-  // Live VPS Auto Bulk Video Generator Prompt Files Inventory
-  private vpsPromptFiles: Map<
-    string,
-    { filename: string; remainingPrompts: number; matchedPage?: string; updatedAt: string }
-  > = new Map([
-    [
-      'Stickhead_Skits-50-prompts.txt',
-      {
-        filename: 'Stickhead_Skits-50-prompts.txt',
-        remainingPrompts: 9,
-        matchedPage: 'Stickhead Skits',
-        updatedAt: new Date().toISOString(),
-      },
-    ],
-    [
-      'Unexplained_Finds-100-prompts.txt',
-      {
-        filename: 'Unexplained_Finds-100-prompts.txt',
-        remainingPrompts: 91,
-        matchedPage: 'Unexplained Finds',
-        updatedAt: new Date().toISOString(),
-      },
-    ],
-    [
-      'Marine mafia-1000- prompts.txt',
-      {
-        filename: 'Marine mafia-1000- prompts.txt',
-        remainingPrompts: 929,
-        matchedPage: 'Marine Mafia',
-        updatedAt: new Date().toISOString(),
-      },
-    ],
-    [
-      'EA_Hustle_1000-prompts.txt',
-      {
-        filename: 'EA_Hustle_1000-prompts.txt',
-        remainingPrompts: 934,
-        matchedPage: 'Sea hustle',
-        updatedAt: new Date().toISOString(),
-      },
-    ],
-    [
-      'Viral_Anomaly_Found_Footage_500_Prompts.txt',
-      {
-        filename: 'Viral_Anomaly_Found_Footage_500_Prompts.txt',
-        remainingPrompts: 500,
-        matchedPage: 'General / Backup',
-        updatedAt: new Date().toISOString(),
-      },
-    ],
-  ]);
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -246,138 +193,6 @@ export class WhatsappService implements OnModuleInit {
   }
 
   /**
-   * Updates the live VPS Auto Bulk Video Generator Prompt Files inventory
-   * and triggers an instant WhatsApp notification if any file has <= 10 prompts remaining.
-   */
-  async updateVpsPromptInventory(
-    files: Array<{ filename: string; remainingPrompts: number; matchedPage?: string }>,
-    forceAlert = false,
-  ) {
-    if (!Array.isArray(files) || files.length === 0) {
-      return { success: true, count: this.vpsPromptFiles.size, lowFilesAlerted: 0 };
-    }
-
-    const nowIso = new Date().toISOString();
-    const currentPktDate = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Karachi',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-
-    const lowFilesToAlert: Array<{ filename: string; remainingPrompts: number; matchedPage?: string }> = [];
-
-    for (const item of files) {
-      if (!item || !item.filename) continue;
-      const cleanName = item.filename.trim();
-      const remaining = Math.max(0, Number(item.remainingPrompts) || 0);
-      const matchedPage = item.matchedPage || this.inferPageFromPromptFilename(cleanName);
-
-      this.vpsPromptFiles.set(cleanName, {
-        filename: cleanName,
-        remainingPrompts: remaining,
-        matchedPage,
-        updatedAt: nowIso,
-      });
-
-      // If file was restocked (> 10 prompts), clear previous low-stock alert locks for this file
-      if (remaining > 10) {
-        for (const key of Array.from(this.lowPromptAlertedKeys)) {
-          if (key.includes(`_${cleanName}_`)) {
-            this.lowPromptAlertedKeys.delete(key);
-          }
-        }
-      } else {
-        // File has <= 10 prompts left! Alert once per day per remaining count (or if forceAlert is true)
-        const alertKey = `low_prompt_${currentPktDate}_${cleanName}_${remaining}`;
-        const dailyFileKey = `low_prompt_daily_${currentPktDate}_${cleanName}`;
-        if (forceAlert || (!this.lowPromptAlertedKeys.has(alertKey) && !this.lowPromptAlertedKeys.has(dailyFileKey))) {
-          this.lowPromptAlertedKeys.add(alertKey);
-          this.lowPromptAlertedKeys.add(dailyFileKey);
-          lowFilesToAlert.push({ filename: cleanName, remainingPrompts: remaining, matchedPage });
-        }
-      }
-    }
-
-    if (lowFilesToAlert.length > 0) {
-      await this.sendLowPromptFilesAlert(lowFilesToAlert);
-    }
-
-    return {
-      success: true,
-      count: this.vpsPromptFiles.size,
-      lowFilesAlerted: lowFilesToAlert.length,
-      inventory: this.getVpsPromptInventory(),
-    };
-  }
-
-  getVpsPromptInventory() {
-    return Array.from(this.vpsPromptFiles.values()).sort((a, b) => a.remainingPrompts - b.remainingPrompts);
-  }
-
-  private inferPageFromPromptFilename(filename: string): string {
-    const lower = filename.toLowerCase();
-    if (lower.includes('stickhead')) return 'Stickhead Skits';
-    if (lower.includes('unexplained')) return 'Unexplained Finds';
-    if (lower.includes('marine')) return 'Marine Mafia';
-    if (lower.includes('hustle')) return 'Sea hustle';
-    if (lower.includes('rare') && lower.includes('animal')) return 'Rare Animal Encounters';
-    if (lower.includes('goofy')) return 'Goofy Critters';
-    if (lower.includes('aircraft')) return 'Aircraft Expert';
-    if (lower.includes('terminal')) return 'Terminal Task';
-    if (lower.includes('luxury')) return 'Luxury Altitude';
-    if (lower.includes('lens')) return 'Lens To Soul';
-    if (lower.includes('unseen')) return 'Unseen Artistry';
-    return filename.replace(/[-_]?\d+[-_]?prompts?\.txt$/i, '').replace(/\.txt$/i, '').replace(/[-_]+/g, ' ').trim();
-  }
-
-  /**
-   * Sends a dedicated WhatsApp notification when any VPS .txt prompt file has <= 10 prompts remaining
-   */
-  async sendLowPromptFilesAlert(
-    lowFiles: Array<{ filename: string; remainingPrompts: number; matchedPage?: string }>,
-  ) {
-    if (!lowFiles || lowFiles.length === 0) return { success: false, message: 'No low files to alert' };
-
-    const pktTimeStr = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Karachi',
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    }).format(new Date());
-
-    let fileLines = '';
-    for (const f of lowFiles) {
-      const statusBadge =
-        f.remainingPrompts === 0
-          ? '🔴 *0 Prompts Baki (File Khatam Ho Gayi Hai!)*'
-          : `⚠️ *Sirf ${f.remainingPrompts} Prompts Reh Gayi Hain!* (<= 10 Alert)`;
-      fileLines += `📂 *File:* *${f.filename}*\n`;
-      if (f.matchedPage) {
-        fileLines += `   • 📌 *Page:* *${f.matchedPage}*\n`;
-      }
-      fileLines += `   • 🔢 *Status:* ${statusBadge}\n\n`;
-    }
-
-    const message =
-`🚨 *VPS Prompt File Low Stock Alert!*
-━━━━━━━━━━━━━━━━━━━━
-⚠️ *Bhai, aap ke VPS Auto Bulk Video Generator me niche di gayi Prompt File(s) me 10 ya us se kam prompts reh gayi hain:*
-
-${fileLines.trim()}
-
-🕒 *Alert Time:* ${pktTimeStr} PKT
-━━━━━━━━━━━━━━━━━━━━
-💡 *Action Required:* Baraye meharbani is prompt file ko restock kar lein ya *Prompt Generator* se new prompt file VPS par send kar dein taake kisi bhi page ki prompt file khatam na ho aur video generation chalti rahe!`;
-
-    await this.sendAlertToRecipients(message);
-    this.logger.log(`Dispatched Low Prompt File WhatsApp Alert for ${lowFiles.length} file(s).`);
-    return { success: true, alerted: lowFiles.length };
-  }
-
-  /**
    * Returns list of Facebook Pages that have an active Mega Cloud mapping that is ON (status === ACTIVE and scheduledTime != '00:00')
    */
   async getActiveMegaCloudPages(userId?: string) {
@@ -414,7 +229,6 @@ ${fileLines.trim()}
    * - Exact Upload Time(s) in PKT for every uploaded video
    * - Live Followers count with daily update
    * - Video Stock / Cloud Queue ready count + newly stocked videos in last 24h
-   * - VPS Auto Bulk Video Generator Prompt Files status (highlighting any file with <= 10 prompts left)
    */
   async generateReportContent(userId?: string): Promise<string> {
     const now = new Date();
@@ -613,26 +427,7 @@ ${fileLines.trim()}
    • ${stockedPagesSummary.join('\n   • ')}\n\n`;
     }
 
-    // 3. VPS Auto Bulk Video Generator Prompt Files Status
-    const promptInventory = this.getVpsPromptInventory();
-    let vpsPromptSection = '';
-    if (promptInventory.length > 0) {
-      vpsPromptSection = `📂 *VPS PROMPT FILES STATUS (Auto Bulk Generator):*\n`;
-      for (const pf of promptInventory) {
-        const isLow = pf.remainingPrompts <= 10;
-        const badge =
-          pf.remainingPrompts === 0
-            ? '🔴 *0 LEFT (KHATAM! NEW FILE DEIN)*'
-            : isLow
-            ? `🚨 *SIRF ${pf.remainingPrompts} PROMPTS BAKI (RESTOCK KAREIN!)*`
-            : `✅ *${pf.remainingPrompts} Prompts Left*`;
-        const pageLabel = pf.matchedPage ? ` _(${pf.matchedPage})_` : '';
-        vpsPromptSection += `   • 📄 *${pf.filename}*${pageLabel}: ${badge}\n`;
-      }
-      vpsPromptSection += `\n`;
-    }
-
-    // 4. Fetch YouTube Channels (Cloud active channels)
+    // 3. Fetch YouTube Channels (Cloud active channels)
     const ytFilter = userId ? { userId } : {};
     const ytChannels = await this.prisma.youtubeChannel.findMany({
       where: {
@@ -687,13 +482,9 @@ ${fileLines.trim()}
       },
     });
 
-    const lowPromptCount = promptInventory.filter((p) => p.remainingPrompts <= 10).length;
     let alertSection = '✅ All Page tokens, schedules & automation healthy.';
     if (tokenIssues > 0) {
       alertSection = `⚠️ *ATTENTION:* ${tokenIssues} upload(s) failed due to invalid/expired Facebook token. Please check Pages dashboard!`;
-    }
-    if (lowPromptCount > 0) {
-      alertSection += `\n🚨 *PROMPT ALERT:* ${lowPromptCount} VPS Prompt File(s) me 10 ya us se kam prompts reh gayi hain! Baraye meharbani new prompt file restock karein.`;
     }
 
     const message =
@@ -707,7 +498,7 @@ ${fileLines.trim()}
 ${fbSection.trim()}
 
 ━━━━━━━━━━━━━━━━━━━━
-${stockOverviewSection}${vpsPromptSection}${ytSection ? `${ytSection.trim()}\n━━━━━━━━━━━━━━━━━━━━\n` : ''}⚙️ *System Health & Watchdog:*
+${stockOverviewSection}${ytSection ? `${ytSection.trim()}\n━━━━━━━━━━━━━━━━━━━━\n` : ''}⚙️ *System Health & Watchdog:*
 ${alertSection}
 ━━━━━━━━━━━━━━━━━━━━
 🤖 _AutoPost Executive Monitoring Engine_`;

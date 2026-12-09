@@ -1,11 +1,10 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import axios from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { exec } from 'child_process';
 import * as util from 'util';
-import { WhatsappService } from '../whatsapp/whatsapp.service';
 
 const execPromise = util.promisify(exec);
 
@@ -67,7 +66,7 @@ const GENERIC_VIDEO_NEGATIVE_FALLBACK =
 export class PromptsService {
   private readonly logger = new Logger(PromptsService.name);
 
-  constructor(@Optional() private readonly whatsappService?: WhatsappService) {}
+  constructor() {}
 
   private readonly hfSpaceUrl = process.env.HF_SPACE_URL || 'https://bushraa2-my-ai-brain.hf.space';
 
@@ -1019,132 +1018,6 @@ Write Prompt #${idx} as a 100% brand-new, unrepeated variation in the exact same
       const firstKey = this.sessionTokenHistory.keys().next().value;
       if (firstKey) this.sessionTokenHistory.delete(firstKey);
     }
-  }
-
-  // ---------------- LAYER 4: DOWNLOADABLE FILE & LIVE VPS SYNC BRIDGE ----------------
-  private vpsSyncQueue: Array<{
-    id: string;
-    filename: string;
-    content: string;
-    createdAt: string;
-    delivered: boolean;
-  }> = [];
-
-  private sanitizeFilename(rawName: string): string {
-    let clean = (rawName || 'Prompts').trim().replace(/[\/\\:*?"<>|]+/g, '_');
-    if (!clean.toLowerCase().endsWith('.txt')) {
-      clean += '.txt';
-    }
-    return clean;
-  }
-
-  getPendingVpsFiles() {
-    return this.vpsSyncQueue
-      .filter(item => !item.delivered)
-      .map(item => ({
-        id: item.id,
-        filename: item.filename,
-        content: item.content,
-        createdAt: item.createdAt,
-      }));
-  }
-
-  acknowledgeVpsFile(id: string): { success: boolean } {
-    const found = this.vpsSyncQueue.find(item => item.id === id || item.filename === id);
-    if (found) {
-      found.delivered = true;
-      this.logger.log(`VPS confirmed receipt of prompt file: ${found.filename}`);
-    }
-    return { success: true };
-  }
-
-  async updateVpsPromptInventory(
-    files: Array<{ filename: string; remainingPrompts: number; matchedPage?: string }>,
-    forceAlert = false,
-  ) {
-    if (this.whatsappService) {
-      return this.whatsappService.updateVpsPromptInventory(files, forceAlert);
-    }
-    return { success: true, count: files.length, lowFilesAlerted: 0, inventory: files };
-  }
-
-  getVpsPromptInventory() {
-    if (this.whatsappService) {
-      return this.whatsappService.getVpsPromptInventory();
-    }
-    return [];
-  }
-
-  async pushToVps(filename: string, content: string, vpsUrl?: string): Promise<{ success: boolean; message: string; filePath?: string; filename?: string }> {
-    const safeFilename = this.sanitizeFilename(filename);
-    const exportDir = path.join(process.cwd(), 'uploads', 'prompts');
-    if (!fs.existsSync(exportDir)) {
-      fs.mkdirSync(exportDir, { recursive: true });
-    }
-    const localFilePath = path.join(exportDir, safeFilename);
-    fs.writeFileSync(localFilePath, content, 'utf-8');
-
-    // Update live VPS prompt inventory count immediately when user pushes a new file
-    try {
-      const parsedPrompts = this.parseUserPromptExamples(content);
-      const count = parsedPrompts.length > 0 ? parsedPrompts.length : (content.match(/PROMPT\s*#?\s*\d+/gi) || []).length || 1;
-      if (this.whatsappService) {
-        await this.whatsappService.updateVpsPromptInventory([{ filename: safeFilename, remainingPrompts: count }], false);
-      }
-    } catch (_) {}
-
-    const queueId = `vps_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const queueItem = {
-      id: queueId,
-      filename: safeFilename,
-      content,
-      createdAt: new Date().toISOString(),
-      delivered: false,
-    };
-    this.vpsSyncQueue.push(queueItem);
-    if (this.vpsSyncQueue.length > 30) {
-      this.vpsSyncQueue.shift();
-    }
-
-    if (vpsUrl && vpsUrl.trim().startsWith('http')) {
-      try {
-        const res = await axios.post(
-          vpsUrl.trim(),
-          { filename: safeFilename, content },
-          { timeout: 4000, headers: { 'Content-Type': 'application/json' } },
-        );
-        if (res.status >= 200 && res.status < 300) {
-          queueItem.delivered = true;
-          return {
-            success: true,
-            filename: safeFilename,
-            message: `File '${safeFilename}' direct aap ke VPS (/home/ubuntu/Auto_Bulk_Video_Generator/prompts/master/${safeFilename}) me save ho gayi hai!`,
-            filePath: localFilePath,
-          };
-        }
-      } catch (err: any) {
-        this.logger.warn(`Direct webhook skipped (${err.message}), using Live VPS Sync Bridge...`);
-      }
-    }
-
-    for (let i = 0; i < 8; i++) {
-      if (queueItem.delivered) {
-        return {
-          success: true,
-          filename: safeFilename,
-          message: `File '${safeFilename}' direct aap ke VPS (/home/ubuntu/Auto_Bulk_Video_Generator/prompts/master/${safeFilename}) me successfully save ho gayi hai!`,
-          filePath: localFilePath,
-        };
-      }
-      await new Promise(r => setTimeout(r, 500));
-    }
-
-    return {
-      success: true,
-      filename: safeFilename,
-      message: `File '${safeFilename}' VPS Sync Queue me bhej di gayi hai aur direct /home/ubuntu/Auto_Bulk_Video_Generator/prompts/master/${safeFilename} me save ho rahi hai!`,
-      filePath: localFilePath,
-    };
   }
 
   // ---------------- 🎬 NATIVE VIDEO REVERSE-ENGINEERING (GEMINI FLASH VISION) ----------------

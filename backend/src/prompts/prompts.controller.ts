@@ -83,50 +83,5 @@ export class PromptsController {
     const prompts = await this.promptsService.generateBatch(masterPrompt, matrix, startIdx, safeCount, usedConcepts);
     return { success: true, prompts };
   }
-
-  @Post('push-to-vps')
-  async pushToVps(
-    @Body()
-    body: {
-      filename: string;
-      content: string;
-      vpsUrl?: string;
-    },
-  ) {
-    const { filename, content, vpsUrl } = body;
-    return await this.promptsService.pushToVps(filename, content, vpsUrl);
-  }
-
-  @Get('vps-sync')
-  getPendingVpsFiles() {
-    return {
-      success: true,
-      files: this.promptsService.getPendingVpsFiles(),
-    };
-  }
-
-  @Post('vps-ack')
-  acknowledgeVpsFile(@Body() body: { id: string }) {
-    return this.promptsService.acknowledgeVpsFile(body?.id || '');
-  }
-
-  @Post('vps-inventory')
-  async updateVpsInventory(
-    @Body()
-    body: {
-      files: Array<{ filename: string; remainingPrompts: number; matchedPage?: string }>;
-      forceAlert?: boolean;
-    },
-  ) {
-    return this.promptsService.updateVpsPromptInventory(body?.files || [], Boolean(body?.forceAlert));
-  }
-
-  @Get('vps-inventory')
-  getVpsInventory() {
-    return {
-      success: true,
-      inventory: this.promptsService.getVpsPromptInventory(),
-    };
-  }
 }
 
