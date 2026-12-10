@@ -11,7 +11,6 @@ import { InstagramRelayClient } from './instagram-relay.client';
 import { getLatestTikTokVideos, downloadTikTokVideo, getYtDlpBinaryPath } from './tiktok.scraper';
 import { extractXiaohongshuVideos, downloadXiaohongshuVideo } from './xiaohongshu.scraper';
 import { MegaService } from './mega.service';
-import { WhatsappService } from '../whatsapp/whatsapp.service';
 
 @Injectable()
 export class SyncService {
@@ -44,7 +43,6 @@ export class SyncService {
     private readonly logsService: LogsService,
     private readonly igRelayClient: InstagramRelayClient,
     private readonly megaService: MegaService,
-    private readonly whatsappService: WhatsappService,
   ) {}
 
   private async getYtDlpCmd(): Promise<string> {
@@ -754,15 +752,6 @@ export class SyncService {
             }
           });
           this.logsService.log('INFO', `Auto-Poster: Queued oldest unposted video '${oldestUnpostedVideo.title}' (Published: ${oldestUnpostedVideo.publishedAt ? oldestUnpostedVideo.publishedAt.toISOString().split('T')[0] : 'Unknown'}) to Facebook Page!`);
-
-          // WhatsApp Real-Time Notification
-          this.whatsappService.sendVideoActivityAlert({
-            pageName: mapping.facebookPage?.name,
-            videoTitle: oldestUnpostedVideo.title,
-            sourcePlatform: source.platform,
-            action: 'Video Downloaded & Queued for Posting',
-            details: `Auto downloader ne naya video discover kar ke posting queue me add kar diya hai.`
-          }).catch(() => {});
         } else {
           this.logger.log(`All discovered videos for source ${source.name} have already been uploaded (or deduplicated) to page ${mapping.facebookPageId}.`);
           await this.logsService.log('INFO', `All discovered videos for source ${source.name} have already been posted to your Facebook Page.`);
@@ -1288,26 +1277,6 @@ export class SyncService {
               errorMessage: errorNote 
             }
           });
-
-          if (isPermanent) {
-            this.whatsappService.sendVideoActivityAlert({
-              pageName: pendingUpload.facebookPage?.name,
-              videoTitle: pendingUpload.video?.title,
-              sourcePlatform: pendingUpload.video?.source?.platform,
-              action: 'Video Skipped (Source Unavailable) ⚠️',
-              details: `Source creator ne ye video delete ya private kar di hai. Auto-poster is video ko skip kar ke aglay video par move kar raha hai.`,
-              isError: false,
-            }).catch(() => {});
-          } else {
-            this.whatsappService.sendVideoActivityAlert({
-              pageName: pendingUpload.facebookPage?.name,
-              videoTitle: pendingUpload.video?.title,
-              sourcePlatform: pendingUpload.video?.source?.platform,
-              action: 'Upload Failed! ⚠️',
-              details: err.message,
-              isError: true,
-            }).catch(() => {});
-          }
         }
       }
 
@@ -1767,17 +1736,6 @@ export class SyncService {
     if (hasLinkedYoutube) {
       this.logsService.log('INFO', `[Parallel YouTube Shorts] Queued "${video.title}" for linked YouTube Channel!`);
     }
-
-    // Real-Time WhatsApp Alert
-    this.whatsappService.sendVideoActivityAlert({
-      pageName: uploadHistory.facebookPage?.name,
-      videoTitle: video.title,
-      sourcePlatform: uploadHistory.video?.source?.platform,
-      action: hasLinkedYoutube
-        ? 'Video Uploaded to Facebook ✅ (Parallel YouTube Shorts Queued 📺)'
-        : 'Video Successfully Uploaded to Facebook! ✅',
-      details: `Post ID: ${fbData.id}`,
-    }).catch(() => {});
   }
 
   private async downloadAndUpload(uploadHistory: any) {
@@ -2094,15 +2052,6 @@ export class SyncService {
         errorMessage: null,
       },
     });
-
-    // Real-Time WhatsApp Alert
-    this.whatsappService.sendVideoActivityAlert({
-      pageName: page.name,
-      videoTitle: shortTitle,
-      sourcePlatform: 'MEGA_CLOUD',
-      action: 'Photo Successfully Published to Facebook! 📸',
-      details: `Post ID: ${postId}\n\nCaption Preview: "${shortTitle.slice(0, 80)}"`,
-    }).catch(() => {});
 
     return {
       success: true,

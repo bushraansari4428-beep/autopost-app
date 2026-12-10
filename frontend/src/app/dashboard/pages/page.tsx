@@ -304,7 +304,7 @@ export default function FacebookPagesPage() {
       const data = await res.json();
       if (res.ok) {
         if (data.newInvitesDetected > 0) {
-          addToast(`Mubarak Ho! ${data.newInvitesDetected} Content Monetization invite(s) detected! WhatsApp alert sent.`, 'success');
+          addToast(`Mubarak Ho! ${data.newInvitesDetected} Content Monetization invite(s) detected!`, 'success');
         } else {
           addToast(`Checked ${data.totalChecked} pages. No new CM invites right now.`, 'info');
         }
@@ -563,7 +563,7 @@ export default function FacebookPagesPage() {
               onClick={handleScanMonetization}
               disabled={isScanningCM}
               className="h-9 px-3.5 rounded-xl bg-gradient-to-r from-yellow-400 via-amber-500 to-yellow-600 hover:from-yellow-300 hover:to-amber-500 text-black font-extrabold text-xs shadow-md shadow-yellow-500/20 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              title="Scan Facebook Graph API across all connected pages for Content Monetization (CM) tool invites and send WhatsApp notifications"
+              title="Scan Facebook Graph API across all connected pages for Content Monetization (CM) tool invites"
             >
               {isScanningCM ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -17,7 +17,6 @@ import { UsersModule } from './users/users.module';
 
 import { NotificationsModule } from './notifications/notifications.module';
 import { TiktokYoutubeModule } from './tiktok-youtube/tiktok-youtube.module';
-import { WhatsappModule } from './whatsapp/whatsapp.module';
 import { PromptsModule } from './prompts/prompts.module';
 import { TwitterModule } from './twitter/twitter.module';
 
@@ -36,7 +35,6 @@ import { TwitterModule } from './twitter/twitter.module';
     WorkersModule,
     NotificationsModule,
     TiktokYoutubeModule,
-    WhatsappModule,
     PromptsModule,
     TwitterModule,
   ],

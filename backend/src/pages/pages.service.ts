@@ -1,6 +1,5 @@
 import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { MegaService } from '../workers/mega.service';
 import * as fs from 'fs';
 
@@ -10,7 +9,6 @@ export class PagesService {
 
   constructor(
     private prisma: PrismaService,
-    private whatsappService: WhatsappService,
     private megaService: MegaService,
   ) {}
 
@@ -1323,17 +1321,6 @@ export class PagesService {
             monetizationNotifiedAt: page.monetizationNotifiedAt || new Date()
           }
         });
-
-        // Trigger WhatsApp Notification
-        if (shouldNotify) {
-          this.logger.log(`Dispatching WhatsApp Content Monetization Alert for page: ${page.name}!`);
-          await this.whatsappService.sendContentMonetizationAlert(
-            page.name,
-            page.pageId,
-            statusFound,
-            page.userId || undefined
-          );
-        }
       }
 
       results.push({
@@ -1357,7 +1344,7 @@ export class PagesService {
   /**
    * Set or manually toggle Content Monetization status for a page (testing & manual confirmation)
    */
-  async setPageMonetization(id: string, body: { hasContentMonetization: boolean; status?: string; sendWhatsApp?: boolean }) {
+  async setPageMonetization(id: string, body: { hasContentMonetization: boolean; status?: string }) {
     const page = await this.prisma.facebookPage.findUnique({
       where: { id }
     });
@@ -1368,7 +1355,6 @@ export class PagesService {
 
     const hasCM = body.hasContentMonetization === true;
     const status = (body.status || (hasCM ? 'INVITED' : 'NONE')).trim();
-    const shouldSendWhatsApp = body.sendWhatsApp !== false && hasCM;
 
     const updated = await this.prisma.facebookPage.update({
       where: { id },
@@ -1379,21 +1365,10 @@ export class PagesService {
       }
     });
 
-    let waResult: any = null;
-    if (shouldSendWhatsApp) {
-      waResult = await this.whatsappService.sendContentMonetizationAlert(
-        page.name,
-        page.pageId,
-        status,
-        page.userId || undefined
-      );
-    }
-
     return {
       success: true,
       message: `Content Monetization status updated for ${page.name}.`,
       page: updated,
-      whatsAppResult: waResult
     };
   }
 
@@ -2218,16 +2193,6 @@ export class PagesService {
         }
         await this.megaService.deleteFile(videoUrl, megaEmail, megaPassword);
       } catch (_) {}
-    }
-
-    if (isSuccess) {
-      this.whatsappService.sendVideoActivityAlert({
-        pageName: record.facebookPage?.name || 'Facebook Page',
-        videoTitle: record.video?.title || 'Short Video',
-        sourcePlatform: 'YOUTUBE_SHORTS_MIRROR',
-        action: 'Parallel YouTube Short Uploaded! 📺✅',
-        details: body.youtubeUrl ? `Link: ${body.youtubeUrl}` : `YouTube ID: ${body.youtubeVideoId || 'Published'}`,
-      }).catch(() => {});
     }
 
     return { success: true };

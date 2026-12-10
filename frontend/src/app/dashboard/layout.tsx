@@ -10,7 +10,7 @@ import {
   CloudUpload, 
   History, 
   Users, 
-  Settings, 
+  SunMoon, 
   User, 
   LogOut,
   Sparkles,
@@ -133,7 +133,7 @@ export default function DashboardLayout({
 
   const adminItems = [
     { name: 'Users', href: '/dashboard/users', icon: Users },
-    { name: 'Settings', href: '/dashboard/settings', icon: Settings },
+    { name: 'Mode', href: '/dashboard/mode', icon: SunMoon },
   ];
 
   return (
@@ -196,6 +196,22 @@ export default function DashboardLayout({
                 </span>
               )}
             </button>
+
+            {role !== 'ADMIN' && (
+              <Link
+                href="/dashboard/mode"
+                className={`group flex items-center gap-3 px-3.5 py-2.5 rounded-xl font-semibold text-sm tracking-wide transition-all duration-200 ${
+                  pathname === '/dashboard/mode'
+                    ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-lg shadow-blue-500/25 border border-blue-400/25'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
+                }`}
+              >
+                <SunMoon className={`w-4.5 h-4.5 shrink-0 transition-transform duration-200 group-hover:scale-110 ${
+                  pathname === '/dashboard/mode' ? 'text-white' : 'text-slate-400 group-hover:text-amber-400'
+                }`} />
+                <span>Mode</span>
+              </Link>
+            )}
 
             {role === 'ADMIN' && (
               <div className="pt-3 mt-3 border-t border-slate-800/80 space-y-1">

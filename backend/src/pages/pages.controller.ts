@@ -159,7 +159,7 @@ export class PagesController {
   @Post(':id/set-monetization')
   setPageMonetization(
     @Param('id') id: string,
-    @Body() body: { hasContentMonetization: boolean; status?: string; sendWhatsApp?: boolean }
+    @Body() body: { hasContentMonetization: boolean; status?: string }
   ) {
     return this.pagesService.setPageMonetization(id, body);
   }

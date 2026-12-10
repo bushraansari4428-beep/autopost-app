@@ -3,10 +3,9 @@ import { PagesService } from './pages.service';
 import { PagesController } from './pages.controller';
 import { LocalUploadController } from './local-upload.controller';
 import { WorkersModule } from '../workers/workers.module';
-import { WhatsappModule } from '../whatsapp/whatsapp.module';
 
 @Module({
-  imports: [forwardRef(() => WorkersModule), WhatsappModule],
+  imports: [forwardRef(() => WorkersModule)],
   controllers: [PagesController, LocalUploadController],
   providers: [PagesService],
   exports: [PagesService],
