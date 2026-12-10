@@ -4,7 +4,6 @@ import { useState, useEffect } from 'react';
 
 export default function ModePage() {
   const [theme, setTheme] = useState<'night' | 'day'>('night');
-  const [justSwitched, setJustSwitched] = useState(false);
 
   useEffect(() => {
     const stored = localStorage.getItem('app_theme') || 'night';
@@ -18,14 +17,12 @@ export default function ModePage() {
 
   const handleThemeToggle = (mode: 'night' | 'day') => {
     setTheme(mode);
-    setJustSwitched(true);
     localStorage.setItem('app_theme', mode);
     if (mode === 'day') {
       document.body.classList.add('day-mode');
     } else {
       document.body.classList.remove('day-mode');
     }
-    setTimeout(() => setJustSwitched(false), 2000);
   };
 
   return (
@@ -39,16 +36,9 @@ export default function ModePage() {
       <div className="bg-gradient-to-br from-gray-900 via-gray-900/90 to-purple-950/30 border border-gray-800 rounded-3xl p-6 sm:p-8 shadow-2xl relative overflow-hidden">
         <div className="absolute top-0 right-0 w-64 h-64 bg-purple-600/10 rounded-full blur-3xl -z-10 pointer-events-none"></div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-3 h-3 rounded-full bg-purple-400 animate-pulse"></div>
-            <h2 className="text-xl font-bold text-white">Application Display Theme</h2>
-          </div>
-          {justSwitched && (
-            <span className="px-3 py-1 bg-green-500/10 text-green-400 border border-green-500/20 rounded-full text-xs font-semibold animate-bounce w-fit">
-              ✨ Theme Updated!
-            </span>
-          )}
+        <div className="flex items-center gap-3">
+          <div className="w-3 h-3 rounded-full bg-purple-400 animate-pulse"></div>
+          <h2 className="text-xl font-bold text-white">Application Display Theme</h2>
         </div>
 
         <div className="mt-6 flex items-center justify-center sm:justify-start">

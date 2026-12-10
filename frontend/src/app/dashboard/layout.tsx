@@ -13,7 +13,6 @@ import {
   SunMoon, 
   User, 
   LogOut,
-  Sparkles,
   Bell,
   Repeat
 } from 'lucide-react';
@@ -215,8 +214,7 @@ export default function DashboardLayout({
 
             {role === 'ADMIN' && (
               <div className="pt-3 mt-3 border-t border-slate-800/80 space-y-1">
-                <div className="px-3 pb-1 flex items-center gap-1.5 text-[10px] font-bold text-slate-500 uppercase tracking-widest">
-                  <Sparkles className="w-3 h-3 text-amber-400" />
+                <div className="px-3 pb-1 flex items-center text-[10px] font-bold text-slate-500 uppercase tracking-widest">
                   <span>Admin Controls</span>
                 </div>
                 {adminItems.map((item) => {
