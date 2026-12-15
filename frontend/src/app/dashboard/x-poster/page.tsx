@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   Clock,
   Image as ImageIcon,
+  Video as VideoIcon,
   X,
 } from 'lucide-react';
 import ToastContainer, { ToastMessage } from '@/components/Toast';
@@ -53,6 +54,7 @@ interface HistoryItem {
   tweetId: string;
   caption: string | null;
   imageCount: number;
+  videoUrl?: string | null;
   status: string;
   fbPostId: string | null;
   errorMessage: string | null;
@@ -101,6 +103,8 @@ export default function XPosterPage() {
     ignoreQuotes: false,
     stripTcoLinks: true,
     requireImages: true,
+    includeVideos: true,
+    stripVideoMetadata: true,
   });
 
   const addToast = (message: string, type: 'success' | 'error' | 'info') => {
@@ -140,6 +144,8 @@ export default function XPosterPage() {
             ignoreQuotes: Boolean(data.config.ignoreQuotes),
             stripTcoLinks: Boolean(data.config.stripTcoLinks),
             requireImages: Boolean(data.config.requireImages),
+            includeVideos: data.config.includeVideos ?? true,
+            stripVideoMetadata: data.config.stripVideoMetadata ?? true,
           });
         }
       }
@@ -763,6 +769,12 @@ export default function XPosterPage() {
                       </td>
                       <td className="px-5 py-3.5 max-w-md">
                         <div className="flex items-center gap-2">
+                          {item.videoUrl && (
+                            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/20 shrink-0">
+                              <VideoIcon className="w-3 h-3" />
+                              Video
+                            </span>
+                          )}
                           {item.imageCount > 0 && (
                             <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
                               <ImageIcon className="w-3 h-3" />
@@ -1163,7 +1175,23 @@ export default function XPosterPage() {
                     checked={settingsForm.requireImages}
                     onChange={(e) => setSettingsForm({ ...settingsForm, requireImages: e.target.checked })}
                   />
-                  Images Only
+                  Media Only (Skip Text-Only)
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.includeVideos}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, includeVideos: e.target.checked })}
+                  />
+                  Include Videos & GIFs
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.stripVideoMetadata}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, stripVideoMetadata: e.target.checked })}
+                  />
+                  Strip Video Metadata
                 </label>
               </div>
 

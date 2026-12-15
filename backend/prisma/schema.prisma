@@ -324,9 +324,11 @@ model TwitterConfig {
   ignoreRetweets    Boolean   @default(true)
   ignoreReplies     Boolean   @default(true)
   ignoreQuotes      Boolean   @default(false)
-  stripTcoLinks     Boolean   @default(true)
-  requireImages     Boolean   @default(true)
-  cooldownUntil     DateTime?
+  stripTcoLinks      Boolean   @default(true)
+  requireImages      Boolean   @default(true)
+  includeVideos      Boolean   @default(true)
+  stripVideoMetadata Boolean   @default(true)
+  cooldownUntil      DateTime?
   cooldownReason    String?
   consecutiveBlocks Int       @default(0)
   createdAt         DateTime  @default(now())
@@ -379,6 +381,7 @@ model TwitterPostHistory {
   caption         String?
   imageCount      Int              @default(0)
   imageUrls       Json?
+  videoUrl        String?
   status          String
   fbPostId        String?
   errorMessage    String?

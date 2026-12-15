@@ -1,5 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import axios from 'axios';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+
+const execFileAsync = promisify(execFile);
 
 export class XRateLimitError extends Error {
   constructor(message: string) {
@@ -28,6 +35,7 @@ export interface ParsedTweet {
   rawText: string;
   cleanedText: string;
   imageUrls: string[];
+  videoUrls: string[];
   isRetweet: boolean;
   isReply: boolean;
   isQuote: boolean;
@@ -414,8 +422,9 @@ export class XScraperService {
     return fallbackUsername.toLowerCase();
   }
 
-  private extractHighResImages(legacy: any): {
+  private extractHighResMedia(legacy: any): {
     imageUrls: string[];
+    videoUrls: string[];
     mediaTcoUrls: string[];
     hasNonPhoto: boolean;
   } {
@@ -424,10 +433,11 @@ export class XScraperService {
       extMedia = legacy?.entities?.media;
     }
     if (!Array.isArray(extMedia)) {
-      return { imageUrls: [], mediaTcoUrls: [], hasNonPhoto: false };
+      return { imageUrls: [], videoUrls: [], mediaTcoUrls: [], hasNonPhoto: false };
     }
 
     const imageUrls: string[] = [];
+    const videoUrls: string[] = [];
     const mediaTcoUrls: string[] = [];
     let hasNonPhoto = false;
 
@@ -447,10 +457,20 @@ export class XScraperService {
         }
       } else if (item.type === 'video' || item.type === 'animated_gif') {
         hasNonPhoto = true;
+        const variants = Array.isArray(item.video_info?.variants) ? item.video_info.variants : [];
+        const mp4Variants = variants
+          .filter((v: any) => v && v.content_type === 'video/mp4' && v.url)
+          .sort((a: any, b: any) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+        if (mp4Variants.length > 0 && mp4Variants[0].url) {
+          const bestUrl = String(mp4Variants[0].url);
+          if (!videoUrls.includes(bestUrl)) {
+            videoUrls.push(bestUrl);
+          }
+        }
       }
     }
 
-    return { imageUrls, mediaTcoUrls, hasNonPhoto };
+    return { imageUrls, videoUrls, mediaTcoUrls, hasNonPhoto };
   }
 
   parseUserTweetsPayload(payload: any, targetUsername: string, stripTcoLinks = true): ParsedTweet[] {
@@ -483,7 +503,7 @@ export class XScraperService {
 
       const noteText = contentObj?.note_tweet?.note_tweet_results?.result?.text;
       const rawText = String(noteText || contentLegacy.full_text || contentLegacy.text || '');
-      const { imageUrls, mediaTcoUrls, hasNonPhoto } = this.extractHighResImages(contentLegacy);
+      const { imageUrls, videoUrls, mediaTcoUrls, hasNonPhoto } = this.extractHighResMedia(contentLegacy);
       const cleanedText = this.cleanTweetCaption(rawText, mediaTcoUrls, stripTcoLinks);
 
       const author = this.extractScreenName(tweetObj, targetUsername);
@@ -495,6 +515,7 @@ export class XScraperService {
         rawText,
         cleanedText,
         imageUrls,
+        videoUrls,
         isRetweet,
         isReply,
         isQuote,
@@ -549,5 +570,77 @@ export class XScraperService {
     }
 
     return downloaded;
+  }
+
+  /**
+   * Download an X MP4 video/GIF and strip all container/stream metadata via FFmpeg.
+   */
+  async downloadAndStripVideo(videoUrl: string, stripMetadata = true): Promise<Buffer> {
+    const resp = await axios.get<ArrayBuffer>(videoUrl, {
+      responseType: 'arraybuffer',
+      headers: { 'user-agent': USER_AGENT },
+      timeout: 60000,
+    });
+
+    if (resp.status !== 200 || !resp.data || resp.data.byteLength < 1024) {
+      throw new Error(`Failed to download X video (HTTP ${resp.status})`);
+    }
+
+    const rawBuf = Buffer.from(resp.data);
+    if (!stripMetadata) {
+      return rawBuf;
+    }
+
+    const stamp = `${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+    const rawPath = path.join(os.tmpdir(), `xvid_raw_${stamp}.mp4`);
+    const cleanPath = path.join(os.tmpdir(), `xvid_clean_${stamp}.mp4`);
+
+    try {
+      fs.writeFileSync(rawPath, rawBuf);
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const ffmpegPath: string | null = require('ffmpeg-static');
+      if (!ffmpegPath) {
+        throw new Error('ffmpeg-static binary not found for video metadata removal');
+      }
+
+      await execFileAsync(
+        ffmpegPath,
+        [
+          '-loglevel',
+          'error',
+          '-y',
+          '-i',
+          rawPath,
+          '-map_metadata',
+          '-1',
+          '-fflags',
+          '+bitexact',
+          '-flags:v',
+          '+bitexact',
+          '-flags:a',
+          '+bitexact',
+          '-c',
+          'copy',
+          '-movflags',
+          '+faststart',
+          cleanPath,
+        ],
+        { timeout: 60000 },
+      );
+
+      if (!fs.existsSync(cleanPath) || fs.statSync(cleanPath).size < 1024) {
+        throw new Error('FFmpeg produced an invalid stripped video');
+      }
+
+      this.logger.log(`Stripped video metadata cleanly (${(fs.statSync(cleanPath).size / 1024).toFixed(0)} KB)`);
+      return fs.readFileSync(cleanPath);
+    } finally {
+      try {
+        if (fs.existsSync(rawPath)) fs.unlinkSync(rawPath);
+      } catch (_) {}
+      try {
+        if (fs.existsSync(cleanPath)) fs.unlinkSync(cleanPath);
+      } catch (_) {}
+    }
   }
 }

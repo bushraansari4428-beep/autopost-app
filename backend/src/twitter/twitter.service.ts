@@ -139,6 +139,8 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       ignoreQuotes: cfg.ignoreQuotes,
       stripTcoLinks: cfg.stripTcoLinks,
       requireImages: cfg.requireImages,
+      includeVideos: cfg.includeVideos ?? true,
+      stripVideoMetadata: cfg.stripVideoMetadata ?? true,
       cooldownRemainingSec,
       cooldownReason: cooldownRemainingSec ? cfg.cooldownReason || '' : '',
       workerState: effectiveState,
@@ -249,6 +251,8 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       'ignoreQuotes',
       'stripTcoLinks',
       'requireImages',
+      'includeVideos',
+      'stripVideoMetadata',
     ] as const;
     for (const f of boolFields) {
       if (typeof body[f] === 'boolean') {
@@ -495,6 +499,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('Only failed posts can be retried.');
     }
 
+    const cfg = await this.ensureConfig(userId);
     const imageUrls = Array.isArray(row.imageUrls) ? (row.imageUrls as string[]) : [];
     const page = row.route.facebookPage;
     if (!page || page.status !== 'ACTIVE') {
@@ -503,7 +508,19 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
 
     try {
       let fbPostId = '';
-      if (imageUrls.length > 0) {
+      if (row.videoUrl) {
+        const videoBuffer = await this.xScraper.downloadAndStripVideo(
+          row.videoUrl,
+          cfg.stripVideoMetadata ?? true,
+        );
+        const res = await this.facebookService.uploadVideoBuffer(
+          page.pageId,
+          page.accessToken,
+          videoBuffer,
+          row.caption || '',
+        );
+        fbPostId = res.id;
+      } else if (imageUrls.length > 0) {
         const images = await this.xScraper.downloadTweetImages(imageUrls);
         const res = await this.facebookService.uploadMultiplePhotos(
           page.pageId,
@@ -520,7 +537,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
         );
         fbPostId = res.id;
       } else {
-        throw new BadRequestException('Nothing to retry (no image URLs or caption saved).');
+        throw new BadRequestException('Nothing to retry (no media URLs or caption saved).');
       }
 
       const updated = await this.prisma.twitterPostHistory.update({
@@ -731,6 +748,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
             caption: t.cleanedText.slice(0, 500),
             imageCount: t.imageUrls.length,
             imageUrls: t.imageUrls,
+            videoUrl: t.videoUrls[0] || null,
             status: 'seeded',
             errorMessage: 'Initial baseline seed',
           })),
@@ -843,8 +861,18 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       return { posted: 0, skipped: targetRoutes.length, failed: 0 };
     }
 
-    if (cfg.requireImages && tweet.imageUrls.length === 0) {
-      const reason = tweet.hasNonPhotoMedia ? 'Video/GIF only (0 photos)' : 'Text only (0 photos)';
+    const includeVideos = cfg.includeVideos !== false;
+    const stripVideoMetadata = cfg.stripVideoMetadata !== false;
+    const hasUsableVideo = includeVideos && tweet.videoUrls.length > 0;
+    const hasUsableImages = tweet.imageUrls.length > 0;
+    const primaryVideoUrl = hasUsableVideo ? tweet.videoUrls[0] : null;
+
+    if (cfg.requireImages && !hasUsableImages && !hasUsableVideo) {
+      const reason = tweet.hasNonPhotoMedia
+        ? includeVideos
+          ? 'Unsupported media (0 downloadable MP4/photo)'
+          : 'Video/GIF skipped (Videos OFF)'
+        : 'Text only (0 media)';
       await this.prisma.twitterPostHistory.createMany({
         data: targetRoutes.map((r) => ({
           routeId: r.id,
@@ -855,6 +883,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
           caption: tweet.cleanedText.slice(0, 500),
           imageCount: 0,
           imageUrls: [],
+          videoUrl: null,
           status: 'skipped_no_image',
           errorMessage: reason,
         })),
@@ -863,8 +892,32 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       return { posted: 0, skipped: targetRoutes.length, failed: 0 };
     }
 
+    let videoBuffer: Buffer | null = null;
     let images: Array<{ buffer: Buffer; filename: string }> = [];
-    if (tweet.imageUrls.length > 0) {
+
+    if (primaryVideoUrl) {
+      try {
+        videoBuffer = await this.xScraper.downloadAndStripVideo(primaryVideoUrl, stripVideoMetadata);
+      } catch (dlErr: any) {
+        await this.prisma.twitterPostHistory.createMany({
+          data: targetRoutes.map((r) => ({
+            routeId: r.id,
+            facebookPageId: r.facebookPageId,
+            twitterUsername: username,
+            fbPageName: r.facebookPage.name,
+            tweetId: tweet.tweetId,
+            caption: this.buildFinalCaption(tweet.cleanedText, r.defaultHashtags, r.appendHashtags),
+            imageCount: tweet.imageUrls.length,
+            imageUrls: tweet.imageUrls,
+            videoUrl: primaryVideoUrl,
+            status: 'failed',
+            errorMessage: dlErr?.message || 'Video download/strip failed',
+          })),
+          skipDuplicates: true,
+        });
+        return { posted: 0, skipped: 0, failed: targetRoutes.length };
+      }
+    } else if (hasUsableImages) {
       try {
         images = await this.xScraper.downloadTweetImages(tweet.imageUrls);
       } catch (dlErr: any) {
@@ -878,6 +931,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
             caption: this.buildFinalCaption(tweet.cleanedText, r.defaultHashtags, r.appendHashtags),
             imageCount: tweet.imageUrls.length,
             imageUrls: tweet.imageUrls,
+            videoUrl: null,
             status: 'failed',
             errorMessage: dlErr?.message || 'Image download failed',
           })),
@@ -898,7 +952,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
         route.appendHashtags,
       );
 
-      if (images.length === 0 && !finalCaption) {
+      if (!videoBuffer && images.length === 0 && !finalCaption) {
         await this.prisma.twitterPostHistory.create({
           data: {
             routeId: route.id,
@@ -909,6 +963,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
             caption: '',
             imageCount: 0,
             imageUrls: [],
+            videoUrl: null,
             status: 'skipped_no_image',
             errorMessage: 'Empty tweet',
           },
@@ -918,7 +973,15 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
 
       try {
         let fbPostId = '';
-        if (images.length > 0) {
+        if (videoBuffer) {
+          const res = await this.facebookService.uploadVideoBuffer(
+            page.pageId,
+            page.accessToken,
+            videoBuffer,
+            finalCaption,
+          );
+          fbPostId = res.id;
+        } else if (images.length > 0) {
           const res = await this.facebookService.uploadMultiplePhotos(
             page.pageId,
             page.accessToken,
@@ -945,6 +1008,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
             caption: finalCaption,
             imageCount: images.length,
             imageUrls: tweet.imageUrls,
+            videoUrl: primaryVideoUrl,
             status: 'posted',
             fbPostId,
           },
@@ -961,6 +1025,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
             caption: finalCaption,
             imageCount: images.length,
             imageUrls: tweet.imageUrls,
+            videoUrl: primaryVideoUrl,
             status: 'failed',
             errorMessage: pubErr?.message || String(pubErr),
           },

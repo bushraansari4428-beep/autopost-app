@@ -128,6 +128,35 @@ export class FacebookService {
   }
 
   /**
+   * Upload and publish a video buffer directly to a Facebook Page using chunked Graph API upload.
+   */
+  async uploadVideoBuffer(
+    pageId: string,
+    accessToken: string,
+    videoBuffer: Buffer,
+    description?: string,
+  ): Promise<{ id: string }> {
+    const fileSize = videoBuffer.length;
+    if (fileSize < 1024) {
+      throw new Error(`Video buffer too small (${fileSize} bytes)`);
+    }
+
+    const { videoId, uploadSessionId } = await this.initializeUpload(pageId, accessToken, fileSize);
+    const chunkSize = 4 * 1024 * 1024; // 4 MB chunks
+    let offset = 0;
+
+    while (offset < fileSize) {
+      const end = Math.min(offset + chunkSize, fileSize);
+      const chunk = videoBuffer.subarray(offset, end);
+      await this.uploadChunk(pageId, accessToken, uploadSessionId, offset, chunk);
+      offset = end;
+    }
+
+    await this.finishUpload(pageId, accessToken, uploadSessionId, undefined, description);
+    return { id: videoId };
+  }
+
+  /**
    * Upload and publish a photo with caption directly to a Facebook Page.
    * @param pageId The Facebook Page ID
    * @param accessToken The Page Access Token
