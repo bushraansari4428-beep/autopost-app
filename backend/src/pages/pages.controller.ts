@@ -34,10 +34,8 @@ export class PagesController {
   }
 
   @Get('facebook/oauth-config')
-  getFacebookOAuthConfig() {
-    return {
-      appId: process.env.FACEBOOK_APP_ID || '911473734693149',
-    };
+  getFacebookOAuthConfig(@Request() req: any) {
+    return this.pagesService.getFacebookOAuthConfig(req.user);
   }
 
   @Get('meta-apps')
@@ -56,8 +54,8 @@ export class PagesController {
   }
 
   @Delete('meta-apps/:id')
-  deleteMetaApp(@Param('id') id: string) {
-    return this.pagesService.deleteMetaApp(id);
+  deleteMetaApp(@Param('id') id: string, @Request() req: any) {
+    return this.pagesService.deleteMetaApp(id, req.user);
   }
 
   @Get('youtube-channels')
@@ -76,23 +74,23 @@ export class PagesController {
   }
 
   @Get('youtube-mirror-queue')
-  getYoutubeMirrorQueue() {
-    return this.pagesService.getYoutubeMirrorQueue();
+  getYoutubeMirrorQueue(@Request() req: any) {
+    return this.pagesService.getYoutubeMirrorQueue(req.user);
   }
 
   @Get('youtube-mirror-stream/:uploadHistoryId')
-  streamYoutubeMirrorVideo(@Param('uploadHistoryId') uploadHistoryId: string, @Res() res: any) {
-    return this.pagesService.streamYoutubeMirrorVideo(uploadHistoryId, res);
+  streamYoutubeMirrorVideo(@Param('uploadHistoryId') uploadHistoryId: string, @Res() res: any, @Request() req: any) {
+    return this.pagesService.streamYoutubeMirrorVideo(uploadHistoryId, res, req.user);
   }
 
   @Post('youtube-mirror-complete/:uploadHistoryId')
-  completeYoutubeMirrorUpload(@Param('uploadHistoryId') uploadHistoryId: string, @Body() body: any) {
-    return this.pagesService.completeYoutubeMirrorUpload(uploadHistoryId, body);
+  completeYoutubeMirrorUpload(@Param('uploadHistoryId') uploadHistoryId: string, @Body() body: any, @Request() req: any) {
+    return this.pagesService.completeYoutubeMirrorUpload(uploadHistoryId, body, req.user);
   }
 
   @Patch(':id/link-youtube')
-  linkYoutubeChannel(@Param('id') id: string, @Body() body: { youtubeChannelId: string | null }) {
-    return this.pagesService.linkYoutubeChannel(id, body.youtubeChannelId);
+  linkYoutubeChannel(@Param('id') id: string, @Body() body: { youtubeChannelId: string | null }, @Request() req: any) {
+    return this.pagesService.linkYoutubeChannel(id, body.youtubeChannelId, req.user);
   }
 
   @Post('bulk-create-pages')
@@ -106,8 +104,8 @@ export class PagesController {
   }
 
   @Post(':id/sync-creator-identity')
-  syncCreatorIdentity(@Param('id') id: string, @Body() body: any) {
-    return this.pagesService.syncCreatorIdentity(id, body);
+  syncCreatorIdentity(@Param('id') id: string, @Body() body: any, @Request() req: any) {
+    return this.pagesService.syncCreatorIdentity(id, body, req.user);
   }
 
   @Get('saved-accounts')
@@ -126,46 +124,46 @@ export class PagesController {
   }
 
   @Get(':id/statistics')
-  getStatistics(@Param('id') id: string) {
-    return this.pagesService.getStatistics(id);
+  getStatistics(@Param('id') id: string, @Request() req: any) {
+    return this.pagesService.getStatistics(id, req.user);
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.pagesService.findOne(id);
+  findOne(@Param('id') id: string, @Request() req: any) {
+    return this.pagesService.findOne(id, req.user);
   }
 
   @Put(':id')
-  update(@Param('id') id: string, @Body() updatePageDto: any) {
-    return this.pagesService.update(id, updatePageDto);
+  update(@Param('id') id: string, @Body() updatePageDto: any, @Request() req: any) {
+    return this.pagesService.update(id, updatePageDto, req.user);
   }
 
   @Post(':id/update-identity')
-  updatePageIdentity(@Param('id') id: string, @Body() body: { name: string; bio?: string }) {
-    return this.pagesService.updatePageIdentity(id, body);
+  updatePageIdentity(@Param('id') id: string, @Body() body: { name: string; bio?: string }, @Request() req: any) {
+    return this.pagesService.updatePageIdentity(id, body, req.user);
   }
 
   @Put(':id/identity')
-  putPageIdentity(@Param('id') id: string, @Body() body: { name: string; bio?: string }) {
-    return this.pagesService.updatePageIdentity(id, body);
+  putPageIdentity(@Param('id') id: string, @Body() body: { name: string; bio?: string }, @Request() req: any) {
+    return this.pagesService.updatePageIdentity(id, body, req.user);
   }
 
   @Post('check-monetization')
   checkMonetization(@Request() req: any) {
-    const userId = req.user?.role === 'ADMIN' ? undefined : req.user?.id;
-    return this.pagesService.checkPagesMonetization(userId);
+    return this.pagesService.checkPagesMonetization(req.user);
   }
 
   @Post(':id/set-monetization')
   setPageMonetization(
     @Param('id') id: string,
-    @Body() body: { hasContentMonetization: boolean; status?: string }
+    @Body() body: { hasContentMonetization: boolean; status?: string },
+    @Request() req: any,
   ) {
-    return this.pagesService.setPageMonetization(id, body);
+    return this.pagesService.setPageMonetization(id, body, req.user);
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.pagesService.remove(id);
+  remove(@Param('id') id: string, @Request() req: any) {
+    return this.pagesService.remove(id, req.user);
   }
 }

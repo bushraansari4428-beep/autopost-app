@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Body, UseGuards, Request } from '@nestjs/common';
 import { NotificationsService } from './notifications.service';
 import { AuthGuard } from '@nestjs/passport';
 
@@ -8,17 +8,17 @@ export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
   @Get()
-  async getAlerts() {
-    return await this.notificationsService.getActiveAlerts();
+  async getAlerts(@Request() req: any) {
+    return await this.notificationsService.getActiveAlerts(req.user);
   }
 
   @Post('dismiss')
-  dismissAlert(@Body() body: { alertId?: string; alertIds?: string[] }) {
+  dismissAlert(@Request() req: any, @Body() body: { alertId?: string; alertIds?: string[] }) {
     if (body.alertId) {
-      return this.notificationsService.dismissAlert(body.alertId);
+      return this.notificationsService.dismissAlert(body.alertId, req.user?.id);
     }
     if (body.alertIds && Array.isArray(body.alertIds)) {
-      return this.notificationsService.dismissAll(body.alertIds);
+      return this.notificationsService.dismissAll(body.alertIds, req.user?.id);
     }
     return { success: true };
   }

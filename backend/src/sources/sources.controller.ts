@@ -1,8 +1,11 @@
 import { Controller, Get, Post, Body, Param, Delete, Put, UseGuards, Query, Request } from '@nestjs/common';
 import { SourcesService } from './sources.service';
 import { AuthGuard } from '@nestjs/passport';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
+import { Role } from '@prisma/client';
 
-@UseGuards(AuthGuard('jwt'))
+@UseGuards(AuthGuard('jwt'), RolesGuard)
 @Controller('sources')
 export class SourcesController {
   constructor(private readonly sourcesService: SourcesService) {}
@@ -29,11 +32,13 @@ export class SourcesController {
   }
 
   @Get('debug-env')
+  @Roles(Role.ADMIN)
   getEnv() {
     return { db: process.env.DATABASE_URL };
   }
 
   @Get('debug-loader')
+  @Roles(Role.ADMIN)
   async debugLoader() {
     try {
       const url = encodeURIComponent('https://www.youtube.com/watch?v=oY45BsUygCc');
@@ -46,6 +51,7 @@ export class SourcesController {
   }
 
   @Get('debug-ytdlp')
+  @Roles(Role.ADMIN)
   async debugYtdlp(@Query('url') url: string, @Query('args') args: string) {
     const { execPromise } = require('../utils/exec.util');
     try {
@@ -58,6 +64,7 @@ export class SourcesController {
   }
 
   @Get('debug-cobalt')
+  @Roles(Role.ADMIN)
   async debugCobalt(@Query('url') url: string, @Query('api') api: string) {
     try {
       const response = await fetch(api || 'https://cobalt-api.kwiatekm.cloud/api/json', {
@@ -80,6 +87,7 @@ export class SourcesController {
   }
 
   @Get('debug-ytdl-core')
+  @Roles(Role.ADMIN)
   async debugYtdlCore(@Query('url') url: string) {
     try {
       const ytdl = require('@distube/ytdl-core');
@@ -95,6 +103,7 @@ export class SourcesController {
   }
 
   @Get('debug-rss')
+  @Roles(Role.ADMIN)
   async debugRss(@Query('channelId') channelId: string) {
     try {
       const response = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`);
@@ -109,6 +118,7 @@ export class SourcesController {
   }
 
   @Get('debug-invidious')
+  @Roles(Role.ADMIN)
   async debugInvidious(@Query('id') id: string, @Query('api') api: string) {
     try {
       const baseUrl = api || 'https://inv.tux.pizza';
@@ -124,6 +134,7 @@ export class SourcesController {
   }
 
   @Get('debug-curl')
+  @Roles(Role.ADMIN)
   async debugCurl(@Query('url') url: string) {
     try {
       const { exec } = require('child_process');
@@ -138,6 +149,7 @@ export class SourcesController {
   }
 
   @Get('debug-tiktok')
+  @Roles(Role.ADMIN)
   async debugTiktok(@Query('url') url: string) {
     try {
       const { exec } = require('child_process');
@@ -152,17 +164,17 @@ export class SourcesController {
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.sourcesService.findOne(id);
+  findOne(@Param('id') id: string, @Request() req: any) {
+    return this.sourcesService.findOne(id, req.user);
   }
 
   @Put(':id')
-  update(@Param('id') id: string, @Body() updateSourceDto: any) {
-    return this.sourcesService.update(id, updateSourceDto);
+  update(@Param('id') id: string, @Body() updateSourceDto: any, @Request() req: any) {
+    return this.sourcesService.update(id, updateSourceDto, req.user);
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.sourcesService.remove(id);
+  remove(@Param('id') id: string, @Request() req: any) {
+    return this.sourcesService.remove(id, req.user);
   }
 }

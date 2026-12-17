@@ -123,9 +123,11 @@ export class YoutubeService {
   /**
    * Exchange an authorization code for tokens, fetch channel, and save/update record.
    */
-  async exchangeAuthCode(code: string, redirectUri: string, clientId?: string, clientSecret?: string, userId?: string) {
-    const cid = clientId || process.env.GOOGLE_CLIENT_ID;
-    const csecret = clientSecret || process.env.GOOGLE_CLIENT_SECRET;
+  async exchangeAuthCode(code: string, redirectUri: string, clientId?: string, clientSecret?: string, userOrId?: any) {
+    const isAdmin = typeof userOrId === 'object' && userOrId?.role === 'ADMIN';
+    const userId = typeof userOrId === 'string' ? userOrId : userOrId?.id;
+    const cid = clientId || (isAdmin ? process.env.GOOGLE_CLIENT_ID : undefined);
+    const csecret = clientSecret || (isAdmin ? process.env.GOOGLE_CLIENT_SECRET : undefined);
 
     if (!cid || !csecret) {
       throw new Error('Google OAuth Client ID & Secret must be provided.');

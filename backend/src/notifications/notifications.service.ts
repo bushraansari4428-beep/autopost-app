@@ -20,23 +20,47 @@ export class NotificationsService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  async getActiveAlerts(): Promise<{ count: number; alerts: AlertItem[] }> {
-    const alerts: AlertItem[] = [];
+  private getPageScope(user?: any) {
+    if (!user?.id) {
+      return { id: '__none__' };
+    }
+    if (user.role === 'ADMIN') {
+      return {
+        OR: [{ userId: user.id }, { userId: null }]
+      };
+    }
+    return { userId: user.id };
+  }
 
-    // 0. Check for Content Monetization (CM) invites / unlocks
+  private isDismissed(userId: string | undefined, alertId: string): boolean {
+    const key = userId ? `${userId}:${alertId}` : alertId;
+    return this.dismissedAlertIds.has(key);
+  }
+
+  async getActiveAlerts(user?: any): Promise<{ count: number; alerts: AlertItem[] }> {
+    const alerts: AlertItem[] = [];
+    const pageScope = this.getPageScope(user);
+    const userId = user?.id;
+
+    // 0. Check for Content Monetization (CM) invites / unlocks (scoped strictly to user)
     try {
       const cmPages = await this.prisma.facebookPage.findMany({
         where: {
-          OR: [
-            { hasContentMonetization: true },
-            { monetizationStatus: { in: ['INVITED', 'ELIGIBLE', 'ACTIVE'] } }
+          AND: [
+            pageScope,
+            {
+              OR: [
+                { hasContentMonetization: true },
+                { monetizationStatus: { in: ['INVITED', 'ELIGIBLE', 'ACTIVE'] } }
+              ]
+            }
           ]
         }
       });
 
       for (const page of cmPages) {
         const alertId = `cm_${page.id}`;
-        if (!this.dismissedAlertIds.has(alertId)) {
+        if (!this.isDismissed(userId, alertId)) {
           alerts.push({
             id: alertId,
             type: 'MONETIZATION_INVITE',
@@ -52,8 +76,10 @@ export class NotificationsService {
       }
     } catch (_) {}
 
-    // 1. Check for Facebook Page Access Token invalidations
-    const pages = await this.prisma.facebookPage.findMany();
+    // 1. Check for Facebook Page Access Token invalidations (scoped strictly to user)
+    const pages = await this.prisma.facebookPage.findMany({
+      where: pageScope
+    });
     for (const page of pages) {
       // Check if recent upload had token invalidation error
       const recentTokenError = await this.prisma.uploadHistory.findFirst({
@@ -70,7 +96,7 @@ export class NotificationsService {
 
       if (recentTokenError) {
         const alertId = `token_${page.id}_${recentTokenError.id}`;
-        if (!this.dismissedAlertIds.has(alertId)) {
+        if (!this.isDismissed(userId, alertId)) {
           alerts.push({
             id: alertId,
             type: 'TOKEN_INVALID',
@@ -86,12 +112,13 @@ export class NotificationsService {
       }
     }
 
-    // 2. Check for other recent failed uploads (within last 48 hours)
+    // 2. Check for other recent failed uploads (within last 48 hours, scoped strictly to user)
     const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
     const failedUploads = await this.prisma.uploadHistory.findMany({
       where: {
         status: 'FAILED',
         createdAt: { gte: twoDaysAgo },
+        facebookPage: pageScope,
         NOT: {
           errorMessage: {
             contains: 'access token',
@@ -109,7 +136,7 @@ export class NotificationsService {
 
     for (const failed of failedUploads) {
       const alertId = `upload_failed_${failed.id}`;
-      if (!this.dismissedAlertIds.has(alertId)) {
+      if (!this.isDismissed(userId, alertId)) {
         const rawErr = failed.errorMessage || 'Unknown upload error';
         let cleanErr = rawErr;
         if (rawErr.includes('Playwright/TikWM both failed')) {
@@ -136,14 +163,16 @@ export class NotificationsService {
     };
   }
 
-  dismissAlert(alertId: string) {
-    this.dismissedAlertIds.add(alertId);
+  dismissAlert(alertId: string, userId?: string) {
+    const key = userId ? `${userId}:${alertId}` : alertId;
+    this.dismissedAlertIds.add(key);
     return { success: true };
   }
 
-  dismissAll(alertIds: string[]) {
+  dismissAll(alertIds: string[], userId?: string) {
     for (const id of alertIds) {
-      this.dismissedAlertIds.add(id);
+      const key = userId ? `${userId}:${id}` : id;
+      this.dismissedAlertIds.add(key);
     }
     return { success: true };
   }

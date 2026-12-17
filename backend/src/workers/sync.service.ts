@@ -814,7 +814,7 @@ export class SyncService {
     }
   }
 
-  async processLocalVideo(facebookPageId: string, filePath: string, videoTitle: string) {
+  async processLocalVideo(facebookPageId: string, filePath: string, videoTitle: string, user?: any) {
     try {
       const page = await this.prisma.facebookPage.findUnique({
         where: { id: facebookPageId }
@@ -822,6 +822,10 @@ export class SyncService {
 
       if (!page || page.status !== 'ACTIVE') {
         throw new Error('Active Facebook Page not found with that Facebook Page ID');
+      }
+
+      if (user && user.role !== 'ADMIN' && page.userId !== user.id) {
+        throw new Error('Unauthorized to upload to this Facebook Page');
       }
 
       this.logsService.log('INFO', `Starting Local Upload for page ${page.name}`);
@@ -908,7 +912,7 @@ export class SyncService {
     }
   }
 
-  async processCloudUpload(facebookPageId: string, videoTitle: string, buffer: Buffer) {
+  async processCloudUpload(facebookPageId: string, videoTitle: string, buffer: Buffer, user?: any) {
     try {
       const page = await this.prisma.facebookPage.findUnique({
         where: { id: facebookPageId }
@@ -916,6 +920,10 @@ export class SyncService {
 
       if (!page || page.status !== 'ACTIVE') {
         throw new Error('Active Facebook Page not found with that Facebook Page ID');
+      }
+
+      if (user && user.role !== 'ADMIN' && page.userId !== user.id) {
+        throw new Error('Unauthorized to upload to this Facebook Page');
       }
 
       this.logsService.log('INFO', `Starting Cloud Upload for page ${page.name}`);
@@ -1015,7 +1023,7 @@ export class SyncService {
       }
 
       if (user && user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
-        if (page.userId && page.userId !== user.id) {
+        if (page.userId !== user.id) {
           throw new Error('Unauthorized to access this page queue');
         }
       }
@@ -1101,7 +1109,7 @@ export class SyncService {
       }
 
       if (user && user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
-        if (page.userId && page.userId !== user.id) {
+        if (page.userId !== user.id) {
           throw new Error('Unauthorized to delete from this page queue');
         }
       }
@@ -1161,7 +1169,7 @@ export class SyncService {
       }
 
       if (user && user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
-        if (page.userId && page.userId !== user.id) {
+        if (page.userId !== user.id) {
           throw new Error('Unauthorized to delete from this page queue');
         }
       }
@@ -1972,16 +1980,24 @@ export class SyncService {
     imageBuffer: Buffer,
     caption: string,
     originalFilename = 'photo.jpg',
+    user?: any,
   ) {
     const cleanId = (pageIdentifier || '').trim();
     if (!cleanId) {
       throw new Error('Page identifier must be provided.');
     }
 
-    // Support internal UUID, Meta numeric pageId, or exact page name
+    const userFilter = user
+      ? (user.role === 'ADMIN'
+          ? { OR: [{ userId: user.id }, { userId: null }] }
+          : { userId: user.id })
+      : {};
+
+    // Support internal UUID, Meta numeric pageId, or exact page name (scoped to user)
     const page = await this.prisma.facebookPage.findFirst({
       where: {
         status: 'ACTIVE',
+        ...userFilter,
         OR: [
           { id: cleanId },
           { pageId: cleanId },
@@ -2066,9 +2082,15 @@ export class SyncService {
   /**
    * Returns list of all active Facebook pages with their recommended folder aliases for VPS photo syncing.
    */
-  async getPhotoTargets() {
+  async getPhotoTargets(user?: any) {
+    const userFilter = user
+      ? (user.role === 'ADMIN'
+          ? { OR: [{ userId: user.id }, { userId: null }] }
+          : { userId: user.id })
+      : {};
+
     const pages = await this.prisma.facebookPage.findMany({
-      where: { status: 'ACTIVE' },
+      where: { status: 'ACTIVE', ...userFilter },
       select: {
         id: true,
         pageId: true,

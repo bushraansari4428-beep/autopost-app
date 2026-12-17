@@ -19,17 +19,17 @@ export class TiktokYoutubeController {
 
   @Get('channels')
   async listChannels(@Request() req: any) {
-    return this.tiktokYoutubeService.listChannels(req.user?.id);
+    return this.tiktokYoutubeService.listChannels(req.user);
   }
 
   @Post('channels')
   async connectChannel(@Body() body: any, @Request() req: any) {
-    return this.tiktokYoutubeService.connectChannel(body, req.user?.id);
+    return this.tiktokYoutubeService.connectChannel(body, req.user);
   }
 
   @Delete('channels/:id')
   async disconnectChannel(@Param('id') id: string, @Request() req: any) {
-    return this.tiktokYoutubeService.disconnectChannel(id, req.user?.id);
+    return this.tiktokYoutubeService.disconnectChannel(id, req.user);
   }
 
   // ==========================================
@@ -37,10 +37,10 @@ export class TiktokYoutubeController {
   // ==========================================
 
   @Get('oauth-url')
-  getOAuthUrl(@Query('redirectUri') redirectUri: string, @Query('clientId') clientId?: string) {
-    const cid = clientId || process.env.GOOGLE_CLIENT_ID;
+  getOAuthUrl(@Request() req: any, @Query('redirectUri') redirectUri: string, @Query('clientId') clientId?: string) {
+    const cid = clientId || (req.user?.role === 'ADMIN' ? process.env.GOOGLE_CLIENT_ID : undefined);
     if (!cid) {
-      return { url: null, error: 'Google Client ID is not configured.' };
+      return { url: null, error: 'Google Client ID is required. Please provide your own Google OAuth Client ID.' };
     }
     const scopes = [
       'https://www.googleapis.com/auth/youtube.upload',
@@ -60,7 +60,7 @@ export class TiktokYoutubeController {
   @Post('oauth-callback')
   async handleOAuthCallback(@Body() body: any, @Request() req: any) {
     const { code, redirectUri, clientId, clientSecret } = body;
-    return this.youtubeService.exchangeAuthCode(code, redirectUri, clientId, clientSecret, req.user?.id);
+    return this.youtubeService.exchangeAuthCode(code, redirectUri, clientId, clientSecret, req.user);
   }
 
   // ==========================================
@@ -69,27 +69,27 @@ export class TiktokYoutubeController {
 
   @Get('mappings')
   async listMappings(@Request() req: any) {
-    return this.tiktokYoutubeService.listMappings(req.user?.id);
+    return this.tiktokYoutubeService.listMappings(req.user);
   }
 
   @Post('mappings')
   async createMapping(@Body() body: any, @Request() req: any) {
-    return this.tiktokYoutubeService.createMapping(body, req.user?.id);
+    return this.tiktokYoutubeService.createMapping(body, req.user);
   }
 
   @Put('mappings/:id')
   async updateMapping(@Param('id') id: string, @Body() body: any, @Request() req: any) {
-    return this.tiktokYoutubeService.updateMapping(id, body, req.user?.id);
+    return this.tiktokYoutubeService.updateMapping(id, body, req.user);
   }
 
   @Delete('mappings/:id')
   async deleteMapping(@Param('id') id: string, @Request() req: any) {
-    return this.tiktokYoutubeService.deleteMapping(id, req.user?.id);
+    return this.tiktokYoutubeService.deleteMapping(id, req.user);
   }
 
   @Post('mappings/:id/sync')
-  async manualSync(@Param('id') id: string) {
-    return this.tiktokYoutubeService.syncMapping(id, true);
+  async manualSync(@Param('id') id: string, @Request() req: any) {
+    return this.tiktokYoutubeService.syncMapping(id, true, req.user);
   }
 
   // ==========================================
@@ -104,12 +104,12 @@ export class TiktokYoutubeController {
   ) {
     const lim = limit ? parseInt(limit, 10) : 50;
     const off = offset ? parseInt(offset, 10) : 0;
-    return this.tiktokYoutubeService.getHistory(req.user?.id, lim, off);
+    return this.tiktokYoutubeService.getHistory(req.user, lim, off);
   }
 
   @Get('stats')
   async getStats(@Request() req: any) {
-    return this.tiktokYoutubeService.getStats(req.user?.id);
+    return this.tiktokYoutubeService.getStats(req.user);
   }
 
   // ==========================================
@@ -148,8 +148,8 @@ export class TiktokYoutubeController {
   }
 
   @Post('channels/:id/post-next')
-  async postNextCloudVideo(@Param('id') channelId: string) {
-    return this.tiktokYoutubeService.postNextCloudVideo(channelId);
+  async postNextCloudVideo(@Param('id') channelId: string, @Request() req: any) {
+    return this.tiktokYoutubeService.postNextCloudVideo(channelId, req.user);
   }
 
   @Delete('channels/:id/cloud-queue/:videoId')

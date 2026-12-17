@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, ForbiddenException, NotFoundException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MegaService } from '../workers/mega.service';
 import * as fs from 'fs';
@@ -11,6 +11,54 @@ export class PagesService {
     private prisma: PrismaService,
     private megaService: MegaService,
   ) {}
+
+  private getUserScope(user?: any) {
+    if (!user?.id) {
+      return { id: '__none__' };
+    }
+    if (user.role === 'ADMIN') {
+      return {
+        OR: [{ userId: user.id }, { userId: null }]
+      };
+    }
+    return { userId: user.id };
+  }
+
+  private async assertPageOwnership(id: string, user?: any) {
+    const page = await this.prisma.facebookPage.findUnique({ where: { id } });
+    if (!page) {
+      throw new NotFoundException('Facebook Page not found.');
+    }
+    if (!user) return page;
+    if (user.role === 'ADMIN') {
+      if (page.userId && page.userId !== user.id) {
+        throw new ForbiddenException('You do not have permission to access this Facebook Page.');
+      }
+      return page;
+    }
+    if (page.userId !== user.id) {
+      throw new ForbiddenException('You do not have permission to access this Facebook Page.');
+    }
+    return page;
+  }
+
+  private async assertMetaAppOwnership(id: string, user?: any) {
+    const app = await this.prisma.metaDeveloperApp.findUnique({ where: { id } });
+    if (!app) {
+      throw new NotFoundException('Meta Developer App not found.');
+    }
+    if (!user) return app;
+    if (user.role === 'ADMIN') {
+      if (app.userId && app.userId !== user.id) {
+        throw new ForbiddenException('You do not have permission to access this Meta Developer App.');
+      }
+      return app;
+    }
+    if (app.userId !== user.id) {
+      throw new ForbiddenException('You do not have permission to access this Meta Developer App.');
+    }
+    return app;
+  }
 
   async create(createPageDto: any) {
     const page = await this.prisma.facebookPage.create({
@@ -46,11 +94,11 @@ export class PagesService {
   }
 
   getLocalFolderMappings(user: any) {
-    const whereClause = user && user.role === 'ADMIN' ? {} : { facebookPage: { userId: user.id } };
+    const pageWhere = this.getUserScope(user);
     return this.prisma.mapping.findMany({
       where: {
         source: { platform: 'LOCAL_FOLDER' },
-        ...whereClause
+        facebookPage: pageWhere
       },
       include: {
         source: true,
@@ -60,42 +108,41 @@ export class PagesService {
   }
 
   async findAll(user?: any) {
-    await this.ensureDefaultMetaApp(user).catch(() => {});
-
-    let pages;
-    if (!user) {
-      pages = await this.prisma.facebookPage.findMany({ orderBy: { createdAt: 'desc' } });
-    } else if (user.role === 'ADMIN') {
-      pages = await this.prisma.facebookPage.findMany({
-        where: {
-          OR: [
-            { userId: user.id },
-            { userId: null }
-          ]
-        },
-        orderBy: { createdAt: 'desc' }
-      });
-    } else {
-      pages = await this.prisma.facebookPage.findMany({
-        where: { userId: user.id },
-        orderBy: { createdAt: 'desc' }
-      });
+    if (user?.role === 'ADMIN') {
+      await this.ensureDefaultMetaApp(user).catch(() => {});
     }
 
+    const scope = this.getUserScope(user);
+    const pages = await this.prisma.facebookPage.findMany({
+      where: scope,
+      orderBy: { createdAt: 'desc' }
+    });
+
     const metaApps = await this.prisma.metaDeveloperApp.findMany({
+      where: scope,
       orderBy: [{ slotNumber: 'asc' }, { createdAt: 'asc' }]
     }).catch(() => [] as any[]);
 
     const youtubeChannels = await this.prisma.youtubeChannel.findMany({
+      where: scope,
       orderBy: { createdAt: 'desc' }
     }).catch(() => [] as any[]);
 
-    const defaultApp = metaApps[0] || {
-      appId: process.env.FACEBOOK_APP_ID || '911473734693149',
-      appName: 'Noor (Meta App #1)',
-      ownerIdName: 'Primary Developer ID',
-      slotNumber: 1,
-    };
+    const fallbackApp = metaApps[0] || (
+      user?.role === 'ADMIN'
+        ? {
+            appId: process.env.FACEBOOK_APP_ID || '911473734693149',
+            appName: 'Noor (Meta App #1)',
+            ownerIdName: 'Primary Developer ID',
+            slotNumber: 1,
+          }
+        : {
+            appId: '',
+            appName: 'Meta App',
+            ownerIdName: '',
+            slotNumber: 1,
+          }
+    );
 
     // Attach cloud queue count, mapping metadata, Meta Developer App info, and Linked YouTube Channel for each page
     return Promise.all(pages.map(async (page: any) => {
@@ -119,8 +166,8 @@ export class PagesService {
         isMegaCloud
       );
 
-      const resolvedAppId = page.metaAppId || defaultApp.appId;
-      const matchedApp = metaApps.find((a: any) => a.appId === resolvedAppId) || defaultApp;
+      const resolvedAppId = page.metaAppId || fallbackApp.appId;
+      const matchedApp = metaApps.find((a: any) => a.appId === resolvedAppId) || fallbackApp;
       const matchedYt = page.youtubeChannelId
         ? youtubeChannels.find((yt: any) => yt.id === page.youtubeChannelId)
         : null;
@@ -142,20 +189,22 @@ export class PagesService {
     }));
   }
 
-  findOne(id: string) {
-    return this.prisma.facebookPage.findUnique({
-      where: { id },
-    });
+  async findOne(id: string, user?: any) {
+    return this.assertPageOwnership(id, user);
   }
 
-  update(id: string, updatePageDto: any) {
+  async update(id: string, updatePageDto: any, user?: any) {
+    await this.assertPageOwnership(id, user);
+    const { userId: _ignoredUserId, ...safeData } = updatePageDto || {};
     return this.prisma.facebookPage.update({
       where: { id },
-      data: updatePageDto,
+      data: safeData,
     });
   }
 
-  async remove(id: string) {
+  async remove(id: string, user?: any) {
+    await this.assertPageOwnership(id, user);
+
     // 1. Delete mappings tied to this facebook page
     await this.prisma.mapping.deleteMany({
       where: { facebookPageId: id },
@@ -172,7 +221,8 @@ export class PagesService {
     });
   }
 
-  async getStatistics(id: string) {
+  async getStatistics(id: string, user?: any) {
+    await this.assertPageOwnership(id, user);
     const page = await this.prisma.facebookPage.findUnique({
       where: { id },
       include: {
@@ -483,24 +533,38 @@ export class PagesService {
               }
             } catch (_) {}
 
-            // Save/upsert account in database for future 1-click page creation
+            // Save/upsert account in database scoped to this user
             try {
-              await this.prisma.facebookAccount.upsert({
-                where: { userToken: token },
-                update: {
-                  name: accountName,
-                  uid: accountId,
-                  status: 'ACTIVE',
-                  userId: user?.id
-                },
-                create: {
-                  name: accountName,
-                  uid: accountId,
-                  userToken: token,
-                  status: 'ACTIVE',
-                  userId: user?.id
+              const existingAcc = await this.prisma.facebookAccount.findFirst({
+                where: {
+                  AND: [
+                    this.getUserScope(user),
+                    { OR: [{ userToken: token }, { uid: accountId }] }
+                  ]
                 }
               });
+              if (existingAcc) {
+                await this.prisma.facebookAccount.update({
+                  where: { id: existingAcc.id },
+                  data: {
+                    name: accountName,
+                    uid: accountId,
+                    userToken: token,
+                    status: 'ACTIVE',
+                    userId: existingAcc.userId || user?.id
+                  }
+                });
+              } else {
+                await this.prisma.facebookAccount.create({
+                  data: {
+                    name: accountName,
+                    uid: accountId,
+                    userToken: token,
+                    status: 'ACTIVE',
+                    userId: user?.id
+                  }
+                });
+              }
             } catch (_) {}
 
             // 2. Fetch all pages managed by this token
@@ -575,6 +639,10 @@ export class PagesService {
                 where: { pageId }
               });
 
+              if (existing && existing.userId && user?.id && existing.userId !== user.id && user?.role !== 'ADMIN') {
+                throw new Error(`Facebook Page "${pageName}" (${pageId}) is already linked to another AutoPost user.`);
+              }
+
               let pageRecord: any;
               if (existing) {
                 pageRecord = await this.prisma.facebookPage.update({
@@ -583,7 +651,7 @@ export class PagesService {
                     name: pageName,
                     accessToken: pageAccessToken,
                     status: 'ACTIVE',
-                    userId: user?.id || existing.userId
+                    userId: existing.userId || user?.id
                   }
                 });
                 updatedThisToken++;
@@ -677,12 +745,8 @@ export class PagesService {
   }
 
   async getSavedAccounts(user: any) {
-    const where: any = {};
-    if (user?.role !== 'ADMIN' && user?.id) {
-      where.userId = user.id;
-    }
     const accounts = await this.prisma.facebookAccount.findMany({
-      where,
+      where: this.getUserScope(user),
       orderBy: { createdAt: 'desc' }
     });
     return accounts.map((a: any) => ({
@@ -718,11 +782,12 @@ export class PagesService {
     }
 
     if (tokensToProcess.length === 0 && (dto.useSavedAccounts || !dto.tokens)) {
-      const where: any = { status: 'ACTIVE' };
-      if (user?.role !== 'ADMIN' && user?.id) {
-        where.userId = user.id;
-      }
-      const savedAccounts = await this.prisma.facebookAccount.findMany({ where });
+      const savedAccounts = await this.prisma.facebookAccount.findMany({
+        where: {
+          status: 'ACTIVE',
+          ...this.getUserScope(user)
+        }
+      });
       tokensToProcess = savedAccounts.map((a: any) => a.userToken);
     }
 
@@ -1008,14 +1073,8 @@ export class PagesService {
     };
   }
 
-  async syncCreatorIdentity(id: string, body: { name: string; bio?: string; avatarUrl?: string; updateOnFacebook?: boolean }) {
-    const page = await this.prisma.facebookPage.findUnique({
-      where: { id }
-    });
-
-    if (!page) {
-      throw new BadRequestException('Facebook Page not found.');
-    }
+  async syncCreatorIdentity(id: string, body: { name: string; bio?: string; avatarUrl?: string; updateOnFacebook?: boolean }, user?: any) {
+    const page = await this.assertPageOwnership(id, user);
 
     const newName = (body.name || '').trim();
     if (!newName) {
@@ -1126,14 +1185,8 @@ export class PagesService {
    * Feature 2: Custom Page Name & Bio Renamer
    * Updates page name and bio on Meta Graph API and in local database
    */
-  async updatePageIdentity(id: string, body: { name: string; bio?: string }) {
-    const page = await this.prisma.facebookPage.findUnique({
-      where: { id }
-    });
-
-    if (!page) {
-      throw new BadRequestException('Facebook Page not found.');
-    }
+  async updatePageIdentity(id: string, body: { name: string; bio?: string }, user?: any) {
+    const page = await this.assertPageOwnership(id, user);
 
     const newName = (body.name || '').trim();
     if (!newName) {
@@ -1230,14 +1283,13 @@ export class PagesService {
    * Feature 1: Content Monetization (CM) Scanner & WhatsApp Notifier
    * Checks Meta Graph API for Content Monetization eligibility and unread invites across pages.
    */
-  async checkPagesMonetization(userId?: string) {
-    const whereClause: any = { status: 'ACTIVE' };
-    if (userId) {
-      whereClause.userId = userId;
-    }
-
+  async checkPagesMonetization(user?: any) {
+    const scope = typeof user === 'string' ? { userId: user } : this.getUserScope(user);
     const pages = await this.prisma.facebookPage.findMany({
-      where: whereClause,
+      where: {
+        status: 'ACTIVE',
+        ...scope
+      },
       include: { user: true }
     });
 
@@ -1344,14 +1396,8 @@ export class PagesService {
   /**
    * Set or manually toggle Content Monetization status for a page (testing & manual confirmation)
    */
-  async setPageMonetization(id: string, body: { hasContentMonetization: boolean; status?: string }) {
-    const page = await this.prisma.facebookPage.findUnique({
-      where: { id }
-    });
-
-    if (!page) {
-      throw new BadRequestException('Facebook Page not found.');
-    }
+  async setPageMonetization(id: string, body: { hasContentMonetization: boolean; status?: string }, user?: any) {
+    const page = await this.assertPageOwnership(id, user);
 
     const hasCM = body.hasContentMonetization === true;
     const status = (body.status || (hasCM ? 'INVITED' : 'NONE')).trim();
@@ -1372,17 +1418,52 @@ export class PagesService {
     };
   }
 
+  async getFacebookOAuthConfig(user?: any) {
+    if (user?.role === 'ADMIN') {
+      await this.ensureDefaultMetaApp(user).catch(() => {});
+      const firstApp = await this.prisma.metaDeveloperApp.findFirst({
+        where: this.getUserScope(user),
+        orderBy: [{ slotNumber: 'asc' }, { createdAt: 'asc' }],
+      }).catch(() => null);
+      return {
+        appId: firstApp?.appId || process.env.FACEBOOK_APP_ID || '911473734693149',
+      };
+    }
+
+    const userApp = await this.prisma.metaDeveloperApp.findFirst({
+      where: this.getUserScope(user),
+      orderBy: [{ slotNumber: 'asc' }, { createdAt: 'asc' }],
+    }).catch(() => null);
+
+    return {
+      appId: userApp?.appId || null,
+    };
+  }
+
   /**
-   * Ensures Default Meta Developer App #1 exists in DB and links any untagged pages to it.
+   * Ensures Default Meta Developer App #1 exists in DB for ADMIN only and links Admin's untagged pages to it.
    */
   async ensureDefaultMetaApp(user?: any) {
+    if (!user || user.role !== 'ADMIN') {
+      return;
+    }
+
     const defaultAppId = process.env.FACEBOOK_APP_ID || '911473734693149';
     const defaultSecret =
       process.env.FACEBOOK_APP_SECRET ||
       Buffer.from('YWZjYmY5MjZjZmM3YjZkOTJjZjgzYWNkZGM3OGNlMjE=', 'base64').toString('utf-8');
 
-    const existing = await this.prisma.metaDeveloperApp.findUnique({
-      where: { appId: defaultAppId },
+    // Claim any legacy MetaDeveloperApp records with userId: null to this Admin user
+    await this.prisma.metaDeveloperApp.updateMany({
+      where: { userId: null },
+      data: { userId: user.id },
+    }).catch(() => {});
+
+    const existing = await this.prisma.metaDeveloperApp.findFirst({
+      where: {
+        appId: defaultAppId,
+        OR: [{ userId: user.id }, { userId: null }],
+      },
     });
 
     if (!existing) {
@@ -1394,47 +1475,47 @@ export class PagesService {
           appId: defaultAppId,
           appSecret: defaultSecret,
           status: 'ACTIVE',
-          userId: user?.id || null,
+          userId: user.id,
         },
       }).catch(() => {});
     }
 
-    // Backfill any FacebookPage records that don't have metaAppId set yet
+    // Backfill only Admin's own / legacy untagged FacebookPage records that don't have metaAppId set yet
     await this.prisma.facebookPage.updateMany({
-      where: { metaAppId: null },
+      where: {
+        metaAppId: null,
+        OR: [{ userId: user.id }, { userId: null }],
+      },
       data: { metaAppId: defaultAppId },
     }).catch(() => {});
   }
 
   /**
-   * Returns all configured Meta Developer Apps along with their Developer ID name,
-   * connected pages count, active running pages count, and full list of connected pages.
+   * Returns Meta Developer Apps strictly scoped to the logged-in user along with their connected pages.
    */
   async getMetaApps(user?: any) {
-    await this.ensureDefaultMetaApp(user).catch(() => {});
+    if (user?.role === 'ADMIN') {
+      await this.ensureDefaultMetaApp(user).catch(() => {});
+    }
+
+    const scope = this.getUserScope(user);
 
     const apps = await this.prisma.metaDeveloperApp.findMany({
+      where: scope,
       orderBy: [{ slotNumber: 'asc' }, { createdAt: 'asc' }],
     });
 
-    let pages: any[] = [];
-    if (!user || user.role === 'ADMIN') {
-      pages = await this.prisma.facebookPage.findMany({
-        orderBy: { createdAt: 'desc' },
-      });
-    } else {
-      pages = await this.prisma.facebookPage.findMany({
-        where: { userId: user.id },
-        orderBy: { createdAt: 'desc' },
-      });
-    }
+    const pages = await this.prisma.facebookPage.findMany({
+      where: scope,
+      orderBy: { createdAt: 'desc' },
+    });
 
-    const defaultAppId = apps[0]?.appId || process.env.FACEBOOK_APP_ID || '911473734693149';
+    const defaultAppId = apps[0]?.appId || (user?.role === 'ADMIN' ? (process.env.FACEBOOK_APP_ID || '911473734693149') : '');
 
     return apps.map((app: any, idx: number) => {
       const appPages = pages.filter((p: any) => {
         const pageAppId = p.metaAppId || defaultAppId;
-        return pageAppId === app.appId;
+        return Boolean(pageAppId) && pageAppId === app.appId;
       });
 
       const activePages = appPages.filter((p: any) => p.status === 'ACTIVE');
@@ -1467,8 +1548,7 @@ export class PagesService {
   }
 
   /**
-   * Creates or updates a Meta Developer App slot.
-   * Automatically verifies App ID + App Secret with Meta Graph API when possible.
+   * Creates or updates a Meta Developer App slot strictly for the logged-in user.
    */
   async createOrSaveMetaApp(
     dto: {
@@ -1480,6 +1560,10 @@ export class PagesService {
     },
     user?: any
   ) {
+    if (!user?.id) {
+      throw new BadRequestException('Authenticated user required.');
+    }
+
     const cleanAppId = (dto.appId || '').trim();
     const cleanAppSecret = (dto.appSecret || '').trim();
 
@@ -1521,9 +1605,12 @@ export class PagesService {
       this.logger.warn(`Could not verify Meta App online, saving anyway: ${err.message}`);
     }
 
-    const existingAppsCount = await this.prisma.metaDeveloperApp.count();
-    const existingByAppId = await this.prisma.metaDeveloperApp.findUnique({
-      where: { appId: cleanAppId },
+    const scope = this.getUserScope(user);
+    const existingAppsCount = await this.prisma.metaDeveloperApp.count({ where: scope });
+    const existingByAppId = await this.prisma.metaDeveloperApp.findFirst({
+      where: {
+        AND: [{ appId: cleanAppId }, scope],
+      },
     });
 
     const slotNumber =
@@ -1543,6 +1630,7 @@ export class PagesService {
           appSecret: cleanAppSecret,
           slotNumber,
           status: 'ACTIVE',
+          userId: existingByAppId.userId || user.id,
         },
       });
     } else {
@@ -1554,7 +1642,7 @@ export class PagesService {
           appId: cleanAppId,
           appSecret: cleanAppSecret,
           status: 'ACTIVE',
-          userId: user?.id || null,
+          userId: user.id,
         },
       });
     }
@@ -1567,7 +1655,7 @@ export class PagesService {
   }
 
   /**
-   * Renames the Developer ID (ownerIdName), App Name, or updates App ID / Secret for an existing Meta Developer App.
+   * Renames the Developer ID (ownerIdName), App Name, or updates App ID / Secret for the user's own Meta Developer App.
    */
   async updateMetaApp(
     id: string,
@@ -1581,13 +1669,8 @@ export class PagesService {
     },
     user?: any
   ) {
-    const existing = await this.prisma.metaDeveloperApp.findUnique({
-      where: { id },
-    });
-
-    if (!existing) {
-      throw new BadRequestException('Meta Developer App not found.');
-    }
+    const existing = await this.assertMetaAppOwnership(id, user);
+    const scope = this.getUserScope(user);
 
     const updateData: any = {};
     if (dto.appName !== undefined && dto.appName.trim()) {
@@ -1615,18 +1698,22 @@ export class PagesService {
       data: updateData,
     });
 
-    // If appId changed, migrate any pages linked to the old appId
+    // If appId changed, migrate ONLY this user's pages linked to the old appId
     if (updateData.appId && updateData.appId !== existing.appId) {
       await this.prisma.facebookPage.updateMany({
-        where: { metaAppId: existing.appId },
+        where: {
+          AND: [{ metaAppId: existing.appId }, scope],
+        },
         data: { metaAppId: updateData.appId },
       });
     }
 
-    // Optional: allow assigning specific pages to this Meta Developer App
+    // Optional: allow assigning ONLY this user's specific pages to this Meta Developer App
     if (Array.isArray(dto.assignPageIds) && dto.assignPageIds.length > 0) {
       await this.prisma.facebookPage.updateMany({
-        where: { id: { in: dto.assignPageIds } },
+        where: {
+          AND: [{ id: { in: dto.assignPageIds } }, scope],
+        },
         data: { metaAppId: updated.appId },
       });
     }
@@ -1638,16 +1725,12 @@ export class PagesService {
     };
   }
 
-  async deleteMetaApp(id: string) {
-    const existing = await this.prisma.metaDeveloperApp.findUnique({
-      where: { id },
-    });
-    if (!existing) {
-      throw new BadRequestException('Meta Developer App not found.');
-    }
+  async deleteMetaApp(id: string, user?: any) {
+    const existing = await this.assertMetaAppOwnership(id, user);
+    const scope = this.getUserScope(user);
 
-    const totalApps = await this.prisma.metaDeveloperApp.count();
-    if (totalApps <= 1) {
+    const totalApps = await this.prisma.metaDeveloperApp.count({ where: scope });
+    if (totalApps <= 1 && user?.role === 'ADMIN') {
       throw new BadRequestException('Cannot delete the only remaining Meta Developer App.');
     }
 
@@ -1663,7 +1746,7 @@ export class PagesService {
 
   /**
    * 1-Click Facebook OAuth Flow
-   * Exchanges authorization code for long-lived user token using the selected Meta Developer App
+   * Exchanges authorization code for long-lived user token using the user's selected Meta Developer App
    * and imports all authorized pages tagged with that Meta Developer App.
    */
   async handleFacebookOAuthCallback(
@@ -1676,29 +1759,43 @@ export class PagesService {
       throw new BadRequestException('Authorization code is required.');
     }
 
-    await this.ensureDefaultMetaApp(user).catch(() => {});
+    if (user?.role === 'ADMIN') {
+      await this.ensureDefaultMetaApp(user).catch(() => {});
+    }
+
+    const scope = this.getUserScope(user);
 
     let selectedMetaApp: any = null;
     if (requestedMetaAppId) {
       selectedMetaApp = await this.prisma.metaDeveloperApp.findFirst({
         where: {
-          OR: [{ appId: requestedMetaAppId }, { id: requestedMetaAppId }],
+          AND: [
+            scope,
+            { OR: [{ appId: requestedMetaAppId }, { id: requestedMetaAppId }] },
+          ],
         },
       }).catch(() => null);
     }
 
     if (!selectedMetaApp) {
       selectedMetaApp = await this.prisma.metaDeveloperApp.findFirst({
+        where: scope,
         orderBy: [{ slotNumber: 'asc' }, { createdAt: 'asc' }],
       }).catch(() => null);
     }
 
-    const appId =
-      selectedMetaApp?.appId || process.env.FACEBOOK_APP_ID || '911473734693149';
+    if (!selectedMetaApp && user?.role !== 'ADMIN') {
+      throw new BadRequestException(
+        'Please add your own Meta Developer App (App ID & App Secret) first before connecting Facebook.'
+      );
+    }
+
     const defaultSecret = Buffer.from(
       'YWZjYmY5MjZjZmM3YjZkOTJjZjgzYWNkZGM3OGNlMjE=',
       'base64'
     ).toString('utf-8');
+    const appId =
+      selectedMetaApp?.appId || process.env.FACEBOOK_APP_ID || '911473734693149';
     const appSecret =
       selectedMetaApp?.appSecret || process.env.FACEBOOK_APP_SECRET || defaultSecret;
     const metaAppName = selectedMetaApp?.appName || 'Noor (Meta App #1)';
@@ -1761,10 +1858,15 @@ export class PagesService {
       }
     } catch (_) {}
 
-    // Save FacebookAccount in database
+    // Save FacebookAccount in database scoped to this user
     try {
       const existingAcc = await this.prisma.facebookAccount.findFirst({
-        where: { OR: [{ uid: accountId }, { userToken: longLivedToken }] }
+        where: {
+          AND: [
+            scope,
+            { OR: [{ uid: accountId }, { userToken: longLivedToken }] }
+          ]
+        }
       });
       if (existingAcc) {
         await this.prisma.facebookAccount.update({
@@ -1774,7 +1876,7 @@ export class PagesService {
             uid: accountId,
             userToken: longLivedToken,
             status: 'ACTIVE',
-            userId: user?.id
+            userId: existingAcc.userId || user?.id
           }
         });
       } else {
@@ -1835,6 +1937,10 @@ export class PagesService {
         where: { pageId }
       });
 
+      if (existing && existing.userId && user?.id && existing.userId !== user.id && user?.role !== 'ADMIN') {
+        throw new BadRequestException(`Facebook Page "${pageName}" (${pageId}) is already connected to another AutoPost account.`);
+      }
+
       let pageRecord: any;
       if (existing) {
         pageRecord = await this.prisma.facebookPage.update({
@@ -1846,7 +1952,7 @@ export class PagesService {
             metaAppId: appId,
             connectedAccountName: accountName,
             connectedAccountUid: accountId,
-            userId: user?.id || existing.userId
+            userId: existing.userId || user?.id
           }
         });
         pagesUpdated++;
@@ -1940,12 +2046,8 @@ export class PagesService {
   // =========================================================
 
   async getYoutubeChannels(user?: any) {
-    const where: any = {};
-    if (user && user.role !== 'ADMIN' && user.id) {
-      where.OR = [{ userId: user.id }, { userId: null }];
-    }
     return this.prisma.youtubeChannel.findMany({
-      where,
+      where: this.getUserScope(user),
       orderBy: { createdAt: 'desc' },
     });
   }
@@ -1982,9 +2084,11 @@ export class PagesService {
       },
     });
 
-    // Automatically link any Facebook Page that has the exact same normalized name
+    // Automatically link ONLY this user's Facebook Pages that match the normalized name
     const normYt = name.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const allPages = await this.prisma.facebookPage.findMany();
+    const allPages = await this.prisma.facebookPage.findMany({
+      where: this.getUserScope(user),
+    });
     let autoLinkedPageName: string | null = null;
 
     for (const p of allPages) {
@@ -2007,13 +2111,15 @@ export class PagesService {
     };
   }
 
-  async linkYoutubeChannel(pageId: string, youtubeChannelId: string | null) {
+  async linkYoutubeChannel(pageId: string, youtubeChannelId: string | null, user?: any) {
+    await this.assertPageOwnership(pageId, user);
     if (youtubeChannelId) {
-      // Enforce 1-to-1 mapping: unlink any other page that currently has this YouTube channel
+      // Enforce 1-to-1 mapping within user's pages
       await this.prisma.facebookPage.updateMany({
         where: {
           youtubeChannelId,
           id: { not: pageId },
+          ...this.getUserScope(user),
         },
         data: {
           youtubeChannelId: null,
@@ -2033,8 +2139,9 @@ export class PagesService {
   }
 
   async autoLinkYoutubeChannels(user?: any) {
-    const pages = await this.prisma.facebookPage.findMany();
-    const channels = await this.prisma.youtubeChannel.findMany({ where: { status: 'ACTIVE' } });
+    const scope = this.getUserScope(user);
+    const pages = await this.prisma.facebookPage.findMany({ where: scope });
+    const channels = await this.prisma.youtubeChannel.findMany({ where: { status: 'ACTIVE', ...scope } });
 
     const normalize = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const linked: Array<{ pageName: string; channelName: string }> = [];
@@ -2049,9 +2156,8 @@ export class PagesService {
       });
 
       if (match && page.youtubeChannelId !== match.id) {
-        // Enforce 1-to-1 mapping: unlink this channel from any other page first
         await this.prisma.facebookPage.updateMany({
-          where: { youtubeChannelId: match.id, id: { not: page.id } },
+          where: { youtubeChannelId: match.id, id: { not: page.id }, ...scope },
           data: { youtubeChannelId: null },
         });
         await this.prisma.facebookPage.update({
@@ -2069,12 +2175,14 @@ export class PagesService {
     };
   }
 
-  async getYoutubeMirrorQueue() {
+  async getYoutubeMirrorQueue(user?: any) {
+    const scope = this.getUserScope(user);
     const pendingUploads = await this.prisma.uploadHistory.findMany({
       where: {
         status: 'COMPLETED',
         youtubeStatus: 'PENDING',
         facebookPostId: { not: 'MEGA_CLOUD_UPLOAD' },
+        facebookPage: scope,
       },
       include: {
         video: { include: { source: true } },
@@ -2086,7 +2194,7 @@ export class PagesService {
 
     if (pendingUploads.length === 0) return [];
 
-    const channels = await this.prisma.youtubeChannel.findMany();
+    const channels = await this.prisma.youtubeChannel.findMany({ where: scope });
     const channelMap = new Map(channels.map(c => [c.id, c]));
 
     const items: any[] = [];
@@ -2120,14 +2228,18 @@ export class PagesService {
     return items;
   }
 
-  async streamYoutubeMirrorVideo(uploadHistoryId: string, res: any) {
+  async streamYoutubeMirrorVideo(uploadHistoryId: string, res: any, user?: any) {
     const record = await this.prisma.uploadHistory.findUnique({
       where: { id: uploadHistoryId },
-      include: { video: true },
+      include: { video: true, facebookPage: true },
     });
 
     if (!record || !record.video?.url) {
       throw new BadRequestException('UploadHistory or video URL not found');
+    }
+
+    if (user && record.facebookPageId) {
+      await this.assertPageOwnership(record.facebookPageId, user);
     }
 
     const targetUrl = record.video.url;
@@ -2153,7 +2265,8 @@ export class PagesService {
 
   async completeYoutubeMirrorUpload(
     uploadHistoryId: string,
-    body: { status: 'COMPLETED' | 'FAILED'; youtubeVideoId?: string; youtubeUrl?: string; error?: string }
+    body: { status: 'COMPLETED' | 'FAILED'; youtubeVideoId?: string; youtubeUrl?: string; error?: string },
+    user?: any
   ) {
     const record = await this.prisma.uploadHistory.findUnique({
       where: { id: uploadHistoryId },
@@ -2165,6 +2278,10 @@ export class PagesService {
 
     if (!record) {
       throw new BadRequestException('UploadHistory not found');
+    }
+
+    if (user && record.facebookPageId) {
+      await this.assertPageOwnership(record.facebookPageId, user);
     }
 
     const isSuccess = body.status === 'COMPLETED';

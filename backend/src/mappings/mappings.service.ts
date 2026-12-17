@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { SyncService } from '../workers/sync.service';
 
@@ -9,7 +9,45 @@ export class MappingsService {
     private syncService: SyncService
   ) {}
 
-  async create(createMappingDto: any) {
+  private canAccessRecord(recordUserId: string | null | undefined, user?: any): boolean {
+    if (!user) return true;
+    if (user.role === 'ADMIN') {
+      return !recordUserId || recordUserId === user.id;
+    }
+    return recordUserId === user.id;
+  }
+
+  private async assertMappingOwnership(id: string, user?: any) {
+    const mapping = await this.prisma.mapping.findUnique({
+      where: { id },
+      include: { source: true, facebookPage: true },
+    });
+    if (!mapping) {
+      throw new NotFoundException('Mapping not found.');
+    }
+    if (user) {
+      const ownsSource = this.canAccessRecord(mapping.source?.userId, user);
+      const ownsPage = this.canAccessRecord(mapping.facebookPage?.userId, user);
+      if (!ownsSource && !ownsPage) {
+        throw new ForbiddenException('You do not have permission to access this mapping.');
+      }
+    }
+    return mapping;
+  }
+
+  async create(createMappingDto: any, user?: any) {
+    if (user) {
+      const [source, page] = await Promise.all([
+        this.prisma.source.findUnique({ where: { id: createMappingDto.sourceId } }),
+        this.prisma.facebookPage.findUnique({ where: { id: createMappingDto.facebookPageId } }),
+      ]);
+      if (!source || !this.canAccessRecord(source.userId, user)) {
+        throw new ForbiddenException('You do not have permission to use this source.');
+      }
+      if (!page || !this.canAccessRecord(page.userId, user)) {
+        throw new ForbiddenException('You do not have permission to use this Facebook Page.');
+      }
+    }
     const existingSource = await this.prisma.mapping.findFirst({
       where: { sourceId: createMappingDto.sourceId }
     });
@@ -66,13 +104,8 @@ export class MappingsService {
   }
 
   findAll(user?: any) {
-    if (!user || user.role === 'SUPER_ADMIN') {
-      return this.prisma.mapping.findMany({
-        include: {
-          source: true,
-          facebookPage: true,
-        }
-      });
+    if (!user) {
+      return [];
     }
 
     const userCondition = user.role === 'ADMIN'
@@ -93,17 +126,20 @@ export class MappingsService {
     });
   }
 
-  remove(id: string) {
+  async remove(id: string, user?: any) {
+    await this.assertMappingOwnership(id, user);
     return this.prisma.mapping.delete({
       where: { id },
     });
   }
 
-  async testMapping(id: string) {
+  async testMapping(id: string, user?: any) {
+    await this.assertMappingOwnership(id, user);
     return this.syncService.testMapping(id);
   }
 
-  update(id: string, updateData: any) {
+  async update(id: string, updateData: any, user?: any) {
+    await this.assertMappingOwnership(id, user);
     if (updateData.scheduledTime !== undefined) {
       if (updateData.scheduledTime && updateData.scheduledTime !== '00:00') {
         updateData.lastScheduledRun = null;

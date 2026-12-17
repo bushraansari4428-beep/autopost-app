@@ -43,13 +43,33 @@ export class TiktokYoutubeService implements OnModuleInit {
   // YOUTUBE CHANNELS
   // ==========================================
 
-  async listChannels(userId?: string) {
-    const where: any = {};
-    if (userId) {
-      where.OR = [{ userId }, { userId: null }];
+  private getUserScope(userOrId?: any) {
+    if (!userOrId) return { id: '__none__' };
+    if (typeof userOrId === 'string') return { userId: userOrId };
+    if (userOrId.role === 'ADMIN') {
+      return { OR: [{ userId: userOrId.id }, { userId: null }] };
     }
+    return { userId: userOrId.id };
+  }
+
+  private assertCanAccess(recordUserId: string | null | undefined, userOrId?: any) {
+    if (!userOrId) return;
+    if (typeof userOrId === 'string') {
+      if (recordUserId !== userOrId) throw new Error('Unauthorized');
+      return;
+    }
+    if (userOrId.role === 'ADMIN') {
+      if (recordUserId && recordUserId !== userOrId.id) throw new Error('Unauthorized');
+      return;
+    }
+    if (recordUserId !== userOrId.id) {
+      throw new Error('Unauthorized');
+    }
+  }
+
+  async listChannels(userOrId?: any) {
     return this.prisma.youtubeChannel.findMany({
-      where,
+      where: this.getUserScope(userOrId),
       include: {
         _count: {
           select: { mappings: true, uploads: true },
@@ -64,18 +84,21 @@ export class TiktokYoutubeService implements OnModuleInit {
     clientId?: string;
     clientSecret?: string;
     customName?: string;
-  }, userId?: string) {
+  }, userOrId?: any) {
     const { refreshToken, clientId, clientSecret, customName } = dto;
 
     if (!refreshToken) {
       throw new Error('Refresh Token is required to connect a YouTube Channel.');
     }
 
-    const cid = clientId || process.env.GOOGLE_CLIENT_ID;
-    const csec = clientSecret || process.env.GOOGLE_CLIENT_SECRET;
+    const isAdmin = typeof userOrId === 'object' && userOrId?.role === 'ADMIN';
+    const userId = typeof userOrId === 'string' ? userOrId : userOrId?.id;
+
+    const cid = clientId || (isAdmin ? process.env.GOOGLE_CLIENT_ID : undefined);
+    const csec = clientSecret || (isAdmin ? process.env.GOOGLE_CLIENT_SECRET : undefined);
 
     if (!cid || !csec) {
-      throw new Error('Google Client ID and Client Secret must be configured.');
+      throw new Error('Google Client ID and Client Secret are required.');
     }
 
     this.logger.log('Testing YouTube credentials & retrieving Channel profile...');
@@ -137,13 +160,11 @@ export class TiktokYoutubeService implements OnModuleInit {
     return channel;
   }
 
-  async disconnectChannel(id: string, userId?: string) {
+  async disconnectChannel(id: string, userOrId?: any) {
     const channel = await this.prisma.youtubeChannel.findUnique({ where: { id } });
     if (!channel) throw new Error('Channel not found');
 
-    if (userId && channel.userId && channel.userId !== userId) {
-      throw new Error('Unauthorized');
-    }
+    this.assertCanAccess(channel.userId, userOrId);
 
     await this.prisma.youtubeChannel.delete({ where: { id } });
     await this.logsService.log('INFO', `Disconnected YouTube Channel: "${channel.name}"`);
@@ -154,13 +175,9 @@ export class TiktokYoutubeService implements OnModuleInit {
   // TIKTOK ➔ YOUTUBE MAPPINGS
   // ==========================================
 
-  async listMappings(userId?: string) {
-    const where: any = {};
-    if (userId) {
-      where.OR = [{ userId }, { userId: null }];
-    }
+  async listMappings(userOrId?: any) {
     return this.prisma.tiktokYoutubeMapping.findMany({
-      where,
+      where: this.getUserScope(userOrId),
       include: {
         youtubeChannel: {
           select: { id: true, name: true, channelId: true, thumbnailUrl: true, status: true },
@@ -178,7 +195,8 @@ export class TiktokYoutubeService implements OnModuleInit {
     youtubeChannelId: string;
     customHashtags?: string;
     privacyStatus?: string;
-  }, userId?: string) {
+  }, userOrId?: any) {
+    const userId = typeof userOrId === 'string' ? userOrId : userOrId?.id;
     let cleanUrl = (dto.tiktokUrl || '').trim();
     if (!cleanUrl) {
       throw new Error('TikTok Creator URL or username is required.');
@@ -194,13 +212,14 @@ export class TiktokYoutubeService implements OnModuleInit {
     const handleMatch = cleanUrl.match(/@([a-zA-Z0-9_.-]+)/);
     const username = handleMatch ? handleMatch[1] : cleanUrl.split('/').filter(Boolean).pop() || 'creator';
 
-    // Verify channel exists
+    // Verify channel exists & belongs to user
     const channel = await this.prisma.youtubeChannel.findUnique({
       where: { id: dto.youtubeChannelId },
     });
     if (!channel) {
       throw new Error('Selected YouTube Channel does not exist.');
     }
+    this.assertCanAccess(channel.userId, userOrId);
 
     // Upsert mapping
     const mapping = await this.prisma.tiktokYoutubeMapping.upsert({
@@ -239,9 +258,10 @@ export class TiktokYoutubeService implements OnModuleInit {
     status?: 'ACTIVE' | 'PAUSED';
     customHashtags?: string;
     privacyStatus?: string;
-  }, userId?: string) {
+  }, userOrId?: any) {
     const mapping = await this.prisma.tiktokYoutubeMapping.findUnique({ where: { id } });
     if (!mapping) throw new Error('Mapping not found');
+    this.assertCanAccess(mapping.userId, userOrId);
 
     const updated = await this.prisma.tiktokYoutubeMapping.update({
       where: { id },
@@ -252,9 +272,10 @@ export class TiktokYoutubeService implements OnModuleInit {
     return updated;
   }
 
-  async deleteMapping(id: string, userId?: string) {
+  async deleteMapping(id: string, userOrId?: any) {
     const mapping = await this.prisma.tiktokYoutubeMapping.findUnique({ where: { id } });
     if (!mapping) throw new Error('Mapping not found');
+    this.assertCanAccess(mapping.userId, userOrId);
 
     await this.prisma.tiktokYoutubeMapping.delete({ where: { id } });
     await this.logsService.log('INFO', `Deleted TikTok ➔ YouTube mapping for creator: @${mapping.tiktokUsername}`);
@@ -269,7 +290,7 @@ export class TiktokYoutubeService implements OnModuleInit {
    * Sync a specific mapping: Scrapes creator's profile, detects new videos,
    * downloads in HD without watermark, strips metadata, and uploads to YouTube Shorts.
    */
-  async syncMapping(mappingId: string, isManual = false): Promise<{ success: boolean; message: string; count?: number }> {
+  async syncMapping(mappingId: string, isManual = false, userOrId?: any): Promise<{ success: boolean; message: string; count?: number }> {
     const mapping = await this.prisma.tiktokYoutubeMapping.findUnique({
       where: { id: mappingId },
       include: { youtubeChannel: true },
@@ -277,6 +298,10 @@ export class TiktokYoutubeService implements OnModuleInit {
 
     if (!mapping) {
       return { success: false, message: 'Mapping not found' };
+    }
+
+    if (userOrId) {
+      this.assertCanAccess(mapping.userId, userOrId);
     }
 
     if (!isManual && mapping.status === 'PAUSED') {
@@ -538,13 +563,10 @@ export class TiktokYoutubeService implements OnModuleInit {
   // HISTORY & STATS
   // ==========================================
 
-  async getHistory(userId?: string, limit = 50, offset = 0) {
-    const where: any = {};
-    if (userId) {
-      where.mapping = {
-        OR: [{ userId }, { userId: null }],
-      };
-    }
+  async getHistory(userOrId?: any, limit = 50, offset = 0) {
+    const where: any = {
+      mapping: this.getUserScope(userOrId),
+    };
 
     const [total, items] = await Promise.all([
       this.prisma.tiktokYoutubeUpload.count({ where }),
@@ -567,14 +589,15 @@ export class TiktokYoutubeService implements OnModuleInit {
     return { total, items };
   }
 
-  async getStats(userId?: string) {
-    const whereUser: any = userId ? { OR: [{ userId }, { userId: null }] } : {};
+  async getStats(userOrId?: any) {
+    const whereUser = this.getUserScope(userOrId);
 
     const [totalChannels, activeMappings, totalUploaded, recentUploads] = await Promise.all([
       this.prisma.youtubeChannel.count({ where: whereUser }),
       this.prisma.tiktokYoutubeMapping.count({ where: { ...whereUser, status: 'ACTIVE' } }),
-      this.prisma.tiktokYoutubeUpload.count({ where: { status: 'COMPLETED' } }),
+      this.prisma.tiktokYoutubeUpload.count({ where: { status: 'COMPLETED', mapping: whereUser } }),
       this.prisma.tiktokYoutubeUpload.findMany({
+        where: { mapping: whereUser },
         take: 5,
         orderBy: { createdAt: 'desc' },
         select: {
@@ -612,6 +635,8 @@ export class TiktokYoutubeService implements OnModuleInit {
     if (!channel) {
       throw new Error('YouTube Channel not found');
     }
+
+    this.assertCanAccess(channel.userId, user);
 
     if (user && user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN') {
       if (channel.userId && channel.userId !== user.id) {
@@ -687,6 +712,8 @@ export class TiktokYoutubeService implements OnModuleInit {
       throw new Error('YouTube Channel not found');
     }
 
+    this.assertCanAccess(channel.userId, user);
+
     const videos = await this.prisma.youtubeCloudVideo.findMany({
       where: { youtubeChannelId: channelId },
       orderBy: { createdAt: 'desc' },
@@ -728,6 +755,7 @@ export class TiktokYoutubeService implements OnModuleInit {
     });
 
     if (!channel) throw new Error('YouTube Channel not found');
+    this.assertCanAccess(channel.userId, user);
 
     const updated = await this.prisma.youtubeChannel.update({
       where: { id: channelId },
@@ -746,13 +774,16 @@ export class TiktokYoutubeService implements OnModuleInit {
   /**
    * Post Next Queued Cloud Video (Manual or Scheduled)
    */
-  async postNextCloudVideo(channelId: string): Promise<{ success: boolean; message: string; video?: any }> {
+  async postNextCloudVideo(channelId: string, user?: any): Promise<{ success: boolean; message: string; video?: any }> {
     const channel = await this.prisma.youtubeChannel.findUnique({
       where: { id: channelId },
     });
 
     if (!channel || channel.status !== 'ACTIVE') {
       return { success: false, message: 'YouTube Channel not found or inactive.' };
+    }
+    if (user) {
+      this.assertCanAccess(channel.userId, user);
     }
 
     // Find oldest pending video in queue
@@ -949,6 +980,10 @@ export class TiktokYoutubeService implements OnModuleInit {
    * Delete single video from cloud queue
    */
   async deleteCloudQueueVideo(channelId: string, videoId: string, user?: any) {
+    const channel = await this.prisma.youtubeChannel.findUnique({ where: { id: channelId } });
+    if (!channel) throw new Error('YouTube Channel not found');
+    this.assertCanAccess(channel.userId, user);
+
     const video = await this.prisma.youtubeCloudVideo.findFirst({
       where: { id: videoId, youtubeChannelId: channelId },
     });
@@ -957,7 +992,14 @@ export class TiktokYoutubeService implements OnModuleInit {
 
     if (video.url) {
       try {
-        await this.megaService.deleteFile(video.url);
+        let megaEmail: string | undefined;
+        let megaPassword: string | undefined;
+        if (channel.userId) {
+          const channelUser = await this.prisma.user.findUnique({ where: { id: channel.userId } });
+          megaEmail = channelUser?.megaEmail || undefined;
+          megaPassword = channelUser?.megaPassword || undefined;
+        }
+        await this.megaService.deleteFile(video.url, megaEmail, megaPassword);
       } catch (e: any) {
         this.logger.warn(`Failed to delete from Mega: ${e.message}`);
       }
@@ -972,16 +1014,28 @@ export class TiktokYoutubeService implements OnModuleInit {
    * Clear all or selected videos from cloud queue
    */
   async clearCloudQueue(channelId: string, videoIds?: string[], user?: any) {
+    const channel = await this.prisma.youtubeChannel.findUnique({ where: { id: channelId } });
+    if (!channel) throw new Error('YouTube Channel not found');
+    this.assertCanAccess(channel.userId, user);
+
     const where: any = { youtubeChannelId: channelId };
     if (videoIds && videoIds.length > 0) {
       where.id = { in: videoIds };
+    }
+
+    let megaEmail: string | undefined;
+    let megaPassword: string | undefined;
+    if (channel.userId) {
+      const channelUser = await this.prisma.user.findUnique({ where: { id: channel.userId } });
+      megaEmail = channelUser?.megaEmail || undefined;
+      megaPassword = channelUser?.megaPassword || undefined;
     }
 
     const videos = await this.prisma.youtubeCloudVideo.findMany({ where });
     for (const v of videos) {
       if (v.url) {
         try {
-          await this.megaService.deleteFile(v.url);
+          await this.megaService.deleteFile(v.url, megaEmail, megaPassword);
         } catch (_) {}
       }
     }

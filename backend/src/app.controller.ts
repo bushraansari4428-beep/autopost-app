@@ -1,5 +1,9 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, UseGuards } from '@nestjs/common';
 import { AppService } from './app.service';
+import { AuthGuard } from '@nestjs/passport';
+import { RolesGuard } from './auth/roles.guard';
+import { Roles } from './auth/roles.decorator';
+import { Role } from '@prisma/client';
 
 @Controller()
 export class AppController {
@@ -11,6 +15,8 @@ export class AppController {
   }
 
   @Get('debug-prisma')
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles(Role.ADMIN)
   async debugPrisma() {
     const util = require('util');
     const exec = util.promisify(require('child_process').exec);

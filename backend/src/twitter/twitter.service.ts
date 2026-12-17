@@ -71,7 +71,12 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
   private async ensureConfig(userId: string) {
     let cfg = await this.prisma.twitterConfig.findUnique({ where: { userId } });
     if (!cfg) {
-      const envCookie = process.env.TWITTER_COOKIE || '';
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { role: true },
+      });
+      // Only seed default .env TWITTER_COOKIE for ADMIN, never leak Admin's X cookie to other users
+      const envCookie = user?.role === 'ADMIN' ? (process.env.TWITTER_COOKIE || '') : '';
       const parsed = envCookie ? this.xScraper.parseCookieInput(envCookie) : null;
       cfg = await this.prisma.twitterConfig.create({
         data: {

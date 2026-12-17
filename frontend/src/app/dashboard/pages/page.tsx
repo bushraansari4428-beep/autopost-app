@@ -77,7 +77,7 @@ export default function FacebookPagesPage() {
   const [metaApps, setMetaApps] = useState<any[]>([]);
   const [loadingMetaApps, setLoadingMetaApps] = useState(true);
   const [selectedMetaAppFilter, setSelectedMetaAppFilter] = useState<string>('ALL');
-  const [selectedOAuthAppId, setSelectedOAuthAppId] = useState<string>('911473734693149');
+  const [selectedOAuthAppId, setSelectedOAuthAppId] = useState<string>('');
 
   // Inline Developer ID / App Name quick-rename state
   const [inlineEditingAppId, setInlineEditingAppId] = useState<string | null>(null);
@@ -110,8 +110,10 @@ export default function FacebookPagesPage() {
       if (res.ok) {
         const data = await res.json();
         setMetaApps(data);
-        if (data.length > 0 && !selectedOAuthAppId) {
+        if (data.length > 0 && (!selectedOAuthAppId || !data.some((a: any) => a.appId === selectedOAuthAppId))) {
           setSelectedOAuthAppId(data[0].appId);
+        } else if (data.length === 0) {
+          setSelectedOAuthAppId('');
         }
       }
     } catch (err) {
@@ -245,7 +247,12 @@ export default function FacebookPagesPage() {
       (typeof targetAppId === 'string' && targetAppId) ||
       selectedOAuthAppId ||
       metaApps[0]?.appId ||
-      '911473734693149';
+      '';
+    if (!appId) {
+      addToast('Please add your own Meta Developer App (App ID & Secret) first!', 'info');
+      openAddMetaAppModal();
+      return;
+    }
     localStorage.setItem('pending_meta_app_id', appId);
     const redirectUri = encodeURIComponent(window.location.origin + '/dashboard/pages');
     const scope = encodeURIComponent('pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_metadata');
@@ -260,7 +267,7 @@ export default function FacebookPagesPage() {
       const token = localStorage.getItem('token');
       const redirectUri = window.location.origin + '/dashboard/pages';
       const resolvedMetaAppId =
-        stateAppId || localStorage.getItem('pending_meta_app_id') || selectedOAuthAppId || '911473734693149';
+        stateAppId || localStorage.getItem('pending_meta_app_id') || selectedOAuthAppId || '';
       const res = await fetch('/api/pages/facebook/oauth-callback', {
         method: 'POST',
         headers: {
@@ -453,7 +460,7 @@ export default function FacebookPagesPage() {
 
   const filteredPages = useMemo(() => {
     return pages.filter((p: any) => {
-      if (selectedMetaAppFilter !== 'ALL' && (p.metaAppId || '911473734693149') !== selectedMetaAppFilter) {
+      if (selectedMetaAppFilter !== 'ALL' && (p.metaAppId || '') !== selectedMetaAppFilter) {
         return false;
       }
       if (pageStatusFilter === 'ACTIVE' && p.status !== 'ACTIVE') {
@@ -637,7 +644,22 @@ export default function FacebookPagesPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {metaApps.map((app: any) => {
+            {metaApps.length === 0 ? (
+              <div className="col-span-full rounded-2xl bg-slate-950/60 border border-dashed border-slate-800 p-8 text-center space-y-3">
+                <p className="text-sm font-bold text-white">No Meta Developer App added yet</p>
+                <p className="text-xs text-slate-400 max-w-md mx-auto">
+                  Add your own Meta Developer App (App ID &amp; App Secret) to connect your Facebook account and manage your pages independently.
+                </p>
+                <button
+                  type="button"
+                  onClick={openAddMetaAppModal}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Your Meta Developer App</span>
+                </button>
+              </div>
+            ) : metaApps.map((app: any) => {
               const isSelectedFilter = selectedMetaAppFilter === app.appId;
               const isEditingThisInline = inlineEditingAppId === app.id;
 
@@ -733,7 +755,7 @@ export default function FacebookPagesPage() {
                               type="text"
                               value={inlineOwnerIdName}
                               onChange={(e) => setInlineOwnerIdName(e.target.value)}
-                              placeholder="e.g. Noor Ali Main FB ID"
+                              placeholder="e.g. My Main FB ID"
                               className="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white font-semibold focus:outline-none"
                             />
                           </div>
@@ -745,7 +767,7 @@ export default function FacebookPagesPage() {
                               type="text"
                               value={inlineAppName}
                               onChange={(e) => setInlineAppName(e.target.value)}
-                              placeholder="e.g. Noor (Meta App #1)"
+                              placeholder="e.g. Meta App #1"
                               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none"
                             />
                           </div>
@@ -1568,7 +1590,7 @@ export default function FacebookPagesPage() {
                     required
                     value={metaFormAppName}
                     onChange={(e) => setMetaFormAppName(e.target.value)}
-                    placeholder="e.g. Noor (Meta App #1)"
+                    placeholder="e.g. Meta App #1"
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-xs font-bold focus:outline-none focus:border-indigo-500"
                   />
                 </div>
@@ -1602,7 +1624,7 @@ export default function FacebookPagesPage() {
                     required
                     value={metaFormAppId}
                     onChange={(e) => setMetaFormAppId(e.target.value)}
-                    placeholder="e.g. 911473734693149"
+                    placeholder="e.g. 123456789012345"
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-xs font-mono focus:outline-none focus:border-indigo-500"
                   />
                 </div>

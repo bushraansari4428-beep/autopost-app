@@ -7,7 +7,7 @@ export class LogsService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  async log(level: 'INFO' | 'WARN' | 'ERROR', message: string, meta?: any) {
+  async log(level: 'INFO' | 'WARN' | 'ERROR', message: string, meta?: any, userId?: string) {
     // Log to console standard out
     if (level === 'ERROR') {
       this.logger.error(message);
@@ -17,6 +17,8 @@ export class LogsService {
       this.logger.log(message);
     }
 
+    const resolvedUserId = userId || (meta && typeof meta === 'object' ? meta.userId : undefined) || null;
+
     // Save to DB
     try {
       await this.prisma.log.create({
@@ -24,6 +26,7 @@ export class LogsService {
           level,
           message,
           meta: meta ? meta : undefined,
+          userId: resolvedUserId,
         },
       });
     } catch (e) {
@@ -32,8 +35,15 @@ export class LogsService {
   }
 
   async getRecentLogs(user?: any, limit = 100) {
-    if (!user || user.role === 'ADMIN') {
+    if (!user) {
+      return [];
+    }
+
+    if (user.role === 'ADMIN') {
       return this.prisma.log.findMany({
+        where: {
+          OR: [{ userId: user.id }, { userId: null }]
+        },
         orderBy: { createdAt: 'desc' },
         take: limit,
       });
@@ -56,23 +66,24 @@ export class LogsService {
       const sourceKeywords = userSources.flatMap(s => [s.name, s.url]).filter(Boolean).map(s => s.trim().toLowerCase());
       const allKeywords = [...new Set([...pageKeywords, ...sourceKeywords])].filter(k => k.length >= 3);
 
-      // If user has no connected sources or pages, return empty logs
-      if (allKeywords.length === 0) {
-        return [];
-      }
-
-      // Fetch recent candidate logs
+      // Fetch recent candidate logs not owned by another user
       const candidateLogs = await this.prisma.log.findMany({
+        where: {
+          OR: [{ userId: user.id }, { userId: null }]
+        },
         orderBy: { createdAt: 'desc' },
         take: 300,
       });
 
       const userLogs = candidateLogs.filter(log => {
+        if (log.userId === user.id) return true;
+
         // Direct meta user attribution
-        if (log.meta && typeof log.meta === 'object' && (log.meta as any).userId === user.id) {
-          return true;
+        if (log.meta && typeof log.meta === 'object' && (log.meta as any).userId) {
+          return (log.meta as any).userId === user.id;
         }
 
+        if (allKeywords.length === 0) return false;
         const msg = (log.message || '').toLowerCase();
         return allKeywords.some(keyword => msg.includes(keyword));
       });

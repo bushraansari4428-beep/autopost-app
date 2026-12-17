@@ -12,9 +12,9 @@ export class LocalUploadController {
 
   @Get('photo-targets')
   @UseGuards(AuthGuard('jwt'))
-  async getPhotoTargets() {
+  async getPhotoTargets(@Request() req: any) {
     try {
-      return await this.syncService.getPhotoTargets();
+      return await this.syncService.getPhotoTargets(req.user);
     } catch (error: any) {
       throw new BadRequestException(error.message);
     }
@@ -32,6 +32,7 @@ export class LocalUploadController {
     @Body('pageId') pageId: string,
     @UploadedFile() file: any,
     @Body('caption') caption: string,
+    @Request() req: any,
   ) {
     if (!file) {
       throw new BadRequestException('No photo file provided');
@@ -46,6 +47,7 @@ export class LocalUploadController {
         file.buffer,
         caption || '',
         file.originalname,
+        req.user,
       );
     } catch (error: any) {
       throw new BadRequestException(error.message);
@@ -64,6 +66,7 @@ export class LocalUploadController {
     @Param('id') pageId: string,
     @UploadedFile() file: any,
     @Body('caption') caption: string,
+    @Request() req: any,
   ) {
     if (!file) {
       throw new BadRequestException('No photo file provided');
@@ -75,6 +78,7 @@ export class LocalUploadController {
         file.buffer,
         caption || '',
         file.originalname,
+        req.user,
       );
     } catch (error: any) {
       throw new BadRequestException(error.message);
@@ -98,6 +102,7 @@ export class LocalUploadController {
   async uploadLocalVideo(
     @Param('id') pageId: string,
     @UploadedFile() file: any,
+    @Request() req: any,
   ) {
     if (!file) {
       throw new BadRequestException('No video file provided');
@@ -105,7 +110,7 @@ export class LocalUploadController {
 
     try {
       const originalName = path.parse(file.originalname).name;
-      const result = await this.syncService.processLocalVideo(pageId, file.path, originalName);
+      const result = await this.syncService.processLocalVideo(pageId, file.path, originalName, req.user);
       
       // Clean up temp file
       const fs = require('fs');
@@ -132,6 +137,7 @@ export class LocalUploadController {
   async uploadCloudVideo(
     @Param('id') pageId: string,
     @UploadedFile() file: any,
+    @Request() req: any,
   ) {
     if (!file) {
       throw new BadRequestException('No video file provided');
@@ -139,7 +145,7 @@ export class LocalUploadController {
 
     try {
       const originalName = path.parse(file.originalname).name;
-      const result = await this.syncService.processCloudUpload(pageId, originalName, file.buffer);
+      const result = await this.syncService.processCloudUpload(pageId, originalName, file.buffer, req.user);
       return result;
     } catch (error: any) {
       throw new BadRequestException(error.message);

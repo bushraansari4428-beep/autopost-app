@@ -8,8 +8,8 @@ export class MappingsController {
   constructor(private readonly mappingsService: MappingsService) {}
 
   @Post()
-  create(@Body() createMappingDto: any) {
-    return this.mappingsService.create(createMappingDto);
+  create(@Body() createMappingDto: any, @Request() req: any) {
+    return this.mappingsService.create(createMappingDto, req.user);
   }
 
   @Get()
@@ -18,17 +18,17 @@ export class MappingsController {
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.mappingsService.remove(id);
+  remove(@Param('id') id: string, @Request() req: any) {
+    return this.mappingsService.remove(id, req.user);
   }
 
   @Post(':id/test')
-  testMapping(@Param('id') id: string) {
-    return this.mappingsService.testMapping(id);
+  testMapping(@Param('id') id: string, @Request() req: any) {
+    return this.mappingsService.testMapping(id, req.user);
   }
 
   @Put(':id')
-  update(@Param('id') id: string, @Body() updateData: any) {
-    return this.mappingsService.update(id, updateData);
+  update(@Param('id') id: string, @Body() updateData: any, @Request() req: any) {
+    return this.mappingsService.update(id, updateData, req.user);
   }
 }

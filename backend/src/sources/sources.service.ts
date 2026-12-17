@@ -1,9 +1,27 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class SourcesService {
   constructor(private prisma: PrismaService) {}
+
+  private async assertSourceOwnership(id: string, user?: any) {
+    const source = await this.prisma.source.findUnique({ where: { id } });
+    if (!source) {
+      throw new NotFoundException('Source not found');
+    }
+    if (!user) return source;
+    if (user.role === 'ADMIN') {
+      if (source.userId && source.userId !== user.id) {
+        throw new ForbiddenException('You do not have permission to access this source.');
+      }
+      return source;
+    }
+    if (source.userId !== user.id) {
+      throw new ForbiddenException('You do not have permission to access this source.');
+    }
+    return source;
+  }
 
   private validateAndNormalizePlatformUrl(platform: string, url: string): string {
     if (!url) return url;
@@ -94,13 +112,17 @@ export class SourcesService {
   }
 
   async findAll(user?: any) {
-    if (!user || user.role === 'SUPER_ADMIN') {
-      return this.prisma.source.findMany({ orderBy: { createdAt: 'desc' } });
+    if (!user) {
+      return [];
     }
+
+    const pageScope = user.role === 'ADMIN'
+      ? { OR: [{ userId: user.id }, { userId: null }] }
+      : { userId: user.id };
 
     // Include MEGA_CLOUD sources for any facebook page owned by this user
     const userPages = await this.prisma.facebookPage.findMany({
-      where: user.role === 'ADMIN' ? {} : { userId: user.id },
+      where: pageScope,
       select: { pageId: true }
     });
     const cloudUrls = userPages.map(p => `cloud://${p.pageId}`);
@@ -111,7 +133,7 @@ export class SourcesService {
           OR: [
             { userId: user.id },
             { userId: null },
-            { platform: 'MEGA_CLOUD', url: { in: cloudUrls } }
+            ...(cloudUrls.length > 0 ? [{ platform: 'MEGA_CLOUD' as const, url: { in: cloudUrls } }] : [])
           ]
         },
         orderBy: { createdAt: 'desc' }
@@ -122,24 +144,19 @@ export class SourcesService {
       where: {
         OR: [
           { userId: user.id },
-          { platform: 'MEGA_CLOUD', url: { in: cloudUrls } }
+          ...(cloudUrls.length > 0 ? [{ platform: 'MEGA_CLOUD' as const, url: { in: cloudUrls } }] : [])
         ]
       },
       orderBy: { createdAt: 'desc' }
     });
   }
 
-  findOne(id: string) {
-    return this.prisma.source.findUnique({
-      where: { id },
-    });
+  async findOne(id: string, user?: any) {
+    return this.assertSourceOwnership(id, user);
   }
 
-  async update(id: string, updateSourceDto: any) {
-    const existing = await this.prisma.source.findUnique({ where: { id } });
-    if (!existing) {
-      throw new BadRequestException('Source not found');
-    }
+  async update(id: string, updateSourceDto: any, user?: any) {
+    const existing = await this.assertSourceOwnership(id, user);
 
     const { name, platform, url, status } = updateSourceDto;
     const effectivePlatform = platform || existing.platform;
@@ -172,7 +189,8 @@ export class SourcesService {
     });
   }
 
-  async remove(id: string) {
+  async remove(id: string, user?: any) {
+    await this.assertSourceOwnership(id, user);
     // 1. Find all videos associated with this source
     const videos = await this.prisma.video.findMany({
       where: { sourceId: id },

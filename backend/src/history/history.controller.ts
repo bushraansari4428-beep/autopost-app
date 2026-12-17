@@ -23,7 +23,7 @@ export class HistoryController {
   }
 
   @Post(':id/retry')
-  retry(@Param('id') id: string) {
-    return this.historyService.retry(id);
+  retry(@Param('id') id: string, @Request() req: any) {
+    return this.historyService.retry(id, req.user);
   }
 }
