@@ -19,6 +19,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { TiktokYoutubeModule } from './tiktok-youtube/tiktok-youtube.module';
 import { PromptsModule } from './prompts/prompts.module';
 import { TwitterModule } from './twitter/twitter.module';
+import { ImagePosterModule } from './image-poster/image-poster.module';
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { TwitterModule } from './twitter/twitter.module';
     TiktokYoutubeModule,
     PromptsModule,
     TwitterModule,
+    ImagePosterModule,
   ],
   controllers: [AppController, WebhooksController],
   providers: [AppService],

@@ -1,0 +1,923 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import { PrismaService } from '../prisma/prisma.service';
+import { FacebookService } from '../facebook/facebook.service';
+import { LogsService } from '../logs/logs.service';
+import { MegaService } from '../workers/mega.service';
+import { stripImageMetadata } from './image-metadata.util';
+
+export interface CampaignSettingsInput {
+  isActive?: boolean;
+  postsPerDay?: number;
+  intervalMinutes?: number;
+  startTimePkt?: string;
+  customHashtags?: string | null;
+  stripMetadata?: boolean;
+}
+
+export interface BatchItemMetadata {
+  originalFilename: string;
+  caption?: string;
+  sequenceNo?: number;
+}
+
+@Injectable()
+export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ImagePosterService.name);
+  private schedulerTimer: NodeJS.Timeout | null = null;
+  private isTickRunning = false;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly facebookService: FacebookService,
+    private readonly megaService: MegaService,
+    private readonly logsService: LogsService,
+  ) {}
+
+  onModuleInit() {
+    if (process.env.GITHUB_ACTIONS !== 'true' && process.env.IS_WORKER !== 'true') {
+      this.logger.log('Image AutoPost 24/7 Sequential Scheduler initialized (60s tick)');
+      this.recoverStuckProcessingItems().catch(() => {});
+      this.schedulerTimer = setInterval(() => {
+        this.runScheduledTick().catch((err) =>
+          this.logger.error(`Image AutoPost scheduler error: ${err?.message || err}`),
+        );
+      }, 60000);
+      setTimeout(() => {
+        this.runScheduledTick().catch(() => {});
+      }, 12000);
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+  }
+
+  private async recoverStuckProcessingItems() {
+    const staleBefore = new Date(Date.now() - 10 * 60 * 1000);
+    await this.prisma.imageQueueItem.updateMany({
+      where: {
+        status: 'PROCESSING',
+        updatedAt: { lt: staleBefore },
+      },
+      data: {
+        status: 'PENDING',
+        errorMessage: 'Recovered after server restart before upload finished.',
+      },
+    });
+  }
+
+  private getPktDateStr(date = new Date()): string {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Karachi',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  }
+
+  private normalizeStartTime(value?: string | null): string {
+    const raw = (value || '09:00').trim();
+    const match = /^(\d{1,2}):(\d{2})$/.exec(raw);
+    if (!match) return '09:00';
+    const hh = Math.min(23, Math.max(0, Number(match[1])));
+    const mm = Math.min(59, Math.max(0, Number(match[2])));
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  }
+
+  private getPktStartDate(pktDateStr: string, startTimePkt: string): Date {
+    const normalized = this.normalizeStartTime(startTimePkt);
+    return new Date(`${pktDateStr}T${normalized}:00+05:00`);
+  }
+
+  private computeNextRunAt(params: {
+    isActive: boolean;
+    postsPerDay: number;
+    intervalMinutes: number;
+    startTimePkt: string;
+    postedToday: number;
+    lastPostedDatePkt: string | null;
+    lastPostedAt: Date | null;
+    now?: Date;
+  }): Date | null {
+    if (!params.isActive) return null;
+    const now = params.now || new Date();
+    const todayPkt = this.getPktDateStr(now);
+    const postedToday = params.lastPostedDatePkt === todayPkt ? params.postedToday : 0;
+    const startToday = this.getPktStartDate(todayPkt, params.startTimePkt);
+
+    if (postedToday >= params.postsPerDay) {
+      return new Date(startToday.getTime() + 24 * 60 * 60 * 1000);
+    }
+
+    if (postedToday === 0) {
+      return now.getTime() < startToday.getTime() ? startToday : now;
+    }
+
+    if (params.lastPostedAt) {
+      const nextByGap = new Date(
+        params.lastPostedAt.getTime() + Math.max(5, params.intervalMinutes) * 60 * 1000,
+      );
+      return nextByGap.getTime() < startToday.getTime() ? startToday : nextByGap;
+    }
+
+    return now.getTime() < startToday.getTime() ? startToday : now;
+  }
+
+  private async getAccessiblePages(user: any) {
+    if (user?.role === 'ADMIN') {
+      return this.prisma.facebookPage.findMany({
+        where: { OR: [{ userId: user.id }, { userId: null }] },
+        orderBy: { name: 'asc' },
+      });
+    }
+    return this.prisma.facebookPage.findMany({
+      where: { userId: user.id },
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  private async assertPageAccess(facebookPageId: string, user: any) {
+    const page = await this.prisma.facebookPage.findUnique({
+      where: { id: facebookPageId },
+      include: { user: { select: { id: true, megaEmail: true, megaPassword: true } } },
+    });
+    if (!page) {
+      throw new NotFoundException('Facebook Page not found.');
+    }
+    if (user.role === 'ADMIN') {
+      if (page.userId && page.userId !== user.id) {
+        throw new ForbiddenException('You do not have access to this Facebook Page.');
+      }
+      return page;
+    }
+    if (page.userId !== user.id) {
+      throw new ForbiddenException('You do not have access to this Facebook Page.');
+    }
+    return page;
+  }
+
+  private async assertCampaignAccess(campaignId: string, user: any) {
+    const campaign = await this.prisma.imageCampaign.findUnique({
+      where: { id: campaignId },
+      include: {
+        facebookPage: true,
+        user: { select: { id: true, megaEmail: true, megaPassword: true } },
+      },
+    });
+    if (!campaign) {
+      throw new NotFoundException('Image campaign not found.');
+    }
+    if (user.role === 'ADMIN') {
+      if (campaign.userId !== user.id && campaign.facebookPage.userId && campaign.facebookPage.userId !== user.id) {
+        throw new ForbiddenException('Access denied.');
+      }
+      return campaign;
+    }
+    if (campaign.userId !== user.id) {
+      throw new ForbiddenException('Access denied.');
+    }
+    return campaign;
+  }
+
+  private async ensureCampaign(facebookPageId: string, user: any) {
+    const page = await this.assertPageAccess(facebookPageId, user);
+    let campaign = await this.prisma.imageCampaign.findUnique({
+      where: { facebookPageId: page.id },
+      include: {
+        user: { select: { id: true, megaEmail: true, megaPassword: true } },
+        facebookPage: true,
+      },
+    });
+
+    if (!campaign) {
+      const now = new Date();
+      const todayPkt = this.getPktDateStr(now);
+      campaign = await this.prisma.imageCampaign.create({
+        data: {
+          userId: page.userId || user.id,
+          facebookPageId: page.id,
+          isActive: false,
+          postsPerDay: 6,
+          intervalMinutes: 120,
+          startTimePkt: '09:00',
+          stripMetadata: true,
+          postedToday: 0,
+          lastPostedDatePkt: todayPkt,
+          nextRunAt: null,
+        },
+        include: {
+          user: { select: { id: true, megaEmail: true, megaPassword: true } },
+          facebookPage: true,
+        },
+      });
+    }
+
+    return campaign;
+  }
+
+  async getOverview(user: any) {
+    const pages = await this.getAccessiblePages(user);
+    const pageIds = pages.map((p) => p.id);
+    const todayPkt = this.getPktDateStr();
+
+    const campaigns = await this.prisma.imageCampaign.findMany({
+      where: { facebookPageId: { in: pageIds } },
+    });
+
+    const groupedCounts = await this.prisma.imageQueueItem.groupBy({
+      by: ['campaignId', 'status'],
+      where: { facebookPageId: { in: pageIds } },
+      _count: { _all: true },
+    });
+
+    const countsMap = new Map<
+      string,
+      { pending: number; processing: number; posted: number; failed: number }
+    >();
+    for (const row of groupedCounts) {
+      const entry = countsMap.get(row.campaignId) || {
+        pending: 0,
+        processing: 0,
+        posted: 0,
+        failed: 0,
+      };
+      const cnt = row._count._all;
+      if (row.status === 'PENDING') entry.pending = cnt;
+      else if (row.status === 'PROCESSING') entry.processing = cnt;
+      else if (row.status === 'POSTED') entry.posted = cnt;
+      else if (row.status === 'FAILED') entry.failed = cnt;
+      countsMap.set(row.campaignId, entry);
+    }
+
+    const campaignByPageId = new Map(campaigns.map((c) => [c.facebookPageId, c]));
+
+    let totalPending = 0;
+    let totalPosted = 0;
+    let totalFailed = 0;
+    let activeCampaigns = 0;
+
+    const pageSummaries = pages.map((p) => {
+      const c = campaignByPageId.get(p.id) || null;
+      const counts = c ? countsMap.get(c.id) || { pending: 0, processing: 0, posted: 0, failed: 0 } : { pending: 0, processing: 0, posted: 0, failed: 0 };
+      const effectivePostedToday = c && c.lastPostedDatePkt === todayPkt ? c.postedToday : 0;
+      const postsPerDay = c?.postsPerDay || 6;
+      const estimatedDaysLeft =
+        counts.pending > 0 && postsPerDay > 0 ? Math.ceil(counts.pending / postsPerDay) : 0;
+
+      totalPending += counts.pending;
+      totalPosted += counts.posted;
+      totalFailed += counts.failed;
+      if (c?.isActive) activeCampaigns++;
+
+      return {
+        page: {
+          id: p.id,
+          pageId: p.pageId,
+          name: p.name,
+          status: p.status,
+          tokenExpiry: p.tokenExpiry,
+        },
+        campaign: c
+          ? {
+              ...c,
+              postedToday: effectivePostedToday,
+            }
+          : null,
+        counts: {
+          ...counts,
+          estimatedDaysLeft,
+        },
+      };
+    });
+
+    return {
+      todayPkt,
+      stats: {
+        connectedPages: pages.length,
+        activeCampaigns,
+        totalPending,
+        totalPosted,
+        totalFailed,
+      },
+      pages: pageSummaries,
+    };
+  }
+
+  async upsertCampaignSettings(facebookPageId: string, user: any, input: CampaignSettingsInput) {
+    const campaign = await this.ensureCampaign(facebookPageId, user);
+    const todayPkt = this.getPktDateStr();
+
+    const postsPerDay =
+      input.postsPerDay !== undefined
+        ? Math.min(24, Math.max(1, Math.round(Number(input.postsPerDay) || 6)))
+        : campaign.postsPerDay;
+
+    const intervalMinutes =
+      input.intervalMinutes !== undefined
+        ? Math.min(1440, Math.max(5, Math.round(Number(input.intervalMinutes) || 120)))
+        : campaign.intervalMinutes;
+
+    const startTimePkt =
+      input.startTimePkt !== undefined
+        ? this.normalizeStartTime(input.startTimePkt)
+        : campaign.startTimePkt;
+
+    const isActive = input.isActive !== undefined ? Boolean(input.isActive) : campaign.isActive;
+    const stripMetadata =
+      input.stripMetadata !== undefined ? Boolean(input.stripMetadata) : campaign.stripMetadata;
+    const customHashtags =
+      input.customHashtags !== undefined
+        ? (input.customHashtags || '').trim() || null
+        : campaign.customHashtags;
+
+    const postedToday = campaign.lastPostedDatePkt === todayPkt ? campaign.postedToday : 0;
+    const nextRunAt = this.computeNextRunAt({
+      isActive,
+      postsPerDay,
+      intervalMinutes,
+      startTimePkt,
+      postedToday,
+      lastPostedDatePkt: todayPkt,
+      lastPostedAt: campaign.lastPostedAt,
+    });
+
+    return this.prisma.imageCampaign.update({
+      where: { id: campaign.id },
+      data: {
+        isActive,
+        postsPerDay,
+        intervalMinutes,
+        startTimePkt,
+        stripMetadata,
+        customHashtags,
+        postedToday,
+        lastPostedDatePkt: todayPkt,
+        nextRunAt,
+        lastError: isActive ? null : campaign.lastError,
+      },
+    });
+  }
+
+  async uploadBatch(
+    facebookPageId: string,
+    user: any,
+    files: Express.Multer.File[],
+    itemsMetaRaw: string,
+  ) {
+    if (!files || files.length === 0) {
+      throw new BadRequestException('No image files received in batch.');
+    }
+
+    let itemsMeta: BatchItemMetadata[] = [];
+    try {
+      itemsMeta = itemsMetaRaw ? JSON.parse(itemsMetaRaw) : [];
+    } catch {
+      throw new BadRequestException('Invalid items metadata JSON payload.');
+    }
+
+    const campaign = await this.ensureCampaign(facebookPageId, user);
+    const megaEmail = campaign.user?.megaEmail || undefined;
+    const megaPassword = campaign.user?.megaPassword || undefined;
+    const folderName = `AutoPost_ImageQueue_${campaign.facebookPage.pageId}`;
+
+    // Load all existing hashes for strict anti-repeat protection across PENDING, PROCESSING, POSTED
+    const existingItems = await this.prisma.imageQueueItem.findMany({
+      where: { campaignId: campaign.id },
+      select: { imageHash: true, captionHash: true, caption: true, sequenceNo: true },
+    });
+
+    const existingImageHashes = new Set(existingItems.map((i) => i.imageHash));
+    const existingCaptionHashes = new Set(
+      existingItems.filter((i) => (i.caption || '').trim().length > 0).map((i) => i.captionHash),
+    );
+    let maxSequence = existingItems.reduce((max, i) => Math.max(max, i.sequenceNo), 0);
+
+    const results = {
+      uploaded: 0,
+      skippedDuplicateImage: 0,
+      skippedDuplicateCaption: 0,
+      failed: 0,
+      errors: [] as string[],
+      createdItems: [] as any[],
+    };
+
+    for (let idx = 0; idx < files.length; idx++) {
+      const file = files[idx];
+      const meta = itemsMeta[idx] || { originalFilename: file.originalname, caption: '' };
+      const originalFilename = (meta.originalFilename || file.originalname || `image_${idx + 1}.jpg`).trim();
+      const caption = (meta.caption || '').trim();
+
+      // Hash raw uploaded bytes so re-uploading the exact original image later is always caught
+      const imageHash = crypto.createHash('sha256').update(file.buffer).digest('hex');
+      const normalizedCaption = caption.toLowerCase().replace(/\s+/g, ' ').trim();
+      const captionHash = crypto.createHash('sha256').update(normalizedCaption).digest('hex');
+
+      if (existingImageHashes.has(imageHash)) {
+        results.skippedDuplicateImage++;
+        continue;
+      }
+
+      if (normalizedCaption.length > 0 && existingCaptionHashes.has(captionHash)) {
+        results.skippedDuplicateCaption++;
+        continue;
+      }
+
+      try {
+        const bufferToUpload = campaign.stripMetadata
+          ? stripImageMetadata(file.buffer, file.mimetype)
+          : file.buffer;
+
+        const safeBaseName = originalFilename.replace(/[^\w.\-() ]+/g, '_');
+        maxSequence += 1;
+        const seqName = `${String(maxSequence).padStart(5, '0')}_${safeBaseName}`;
+        const megaUrl = await this.megaService.uploadFile(
+          seqName,
+          bufferToUpload,
+          megaEmail,
+          megaPassword,
+          folderName,
+        );
+
+        const created = await this.prisma.imageQueueItem.create({
+          data: {
+            campaignId: campaign.id,
+            facebookPageId: campaign.facebookPageId,
+            sequenceNo: maxSequence,
+            originalFilename,
+            caption,
+            imageHash,
+            captionHash,
+            megaUrl,
+            mimeType: file.mimetype || 'image/jpeg',
+            fileSizeBytes: bufferToUpload.length,
+            status: 'PENDING',
+          },
+        });
+
+        existingImageHashes.add(imageHash);
+        if (normalizedCaption.length > 0) {
+          existingCaptionHashes.add(captionHash);
+        }
+
+        results.uploaded++;
+        results.createdItems.push({
+          id: created.id,
+          sequenceNo: created.sequenceNo,
+          originalFilename: created.originalFilename,
+          status: created.status,
+        });
+      } catch (err: any) {
+        maxSequence -= 1;
+        results.failed++;
+        results.errors.push(`${originalFilename}: ${err?.message || 'Upload failed'}`);
+      }
+    }
+
+    // If campaign is active and had no upcoming run scheduled, arm nextRunAt
+    if (results.uploaded > 0 && campaign.isActive && !campaign.nextRunAt) {
+      const nextRunAt = this.computeNextRunAt({
+        isActive: true,
+        postsPerDay: campaign.postsPerDay,
+        intervalMinutes: campaign.intervalMinutes,
+        startTimePkt: campaign.startTimePkt,
+        postedToday: campaign.postedToday,
+        lastPostedDatePkt: campaign.lastPostedDatePkt,
+        lastPostedAt: campaign.lastPostedAt,
+      });
+      await this.prisma.imageCampaign.update({
+        where: { id: campaign.id },
+        data: { nextRunAt },
+      });
+    }
+
+    if (results.uploaded > 0) {
+      await this.logsService.log(
+        'INFO',
+        `[Image AutoPost] Queued ${results.uploaded} sequential image(s) for ${campaign.facebookPage.name}`,
+        { pageId: campaign.facebookPageId, campaignId: campaign.id },
+        campaign.userId,
+      );
+    }
+
+    return results;
+  }
+
+  async getCampaignItems(
+    facebookPageId: string,
+    user: any,
+    statusFilter?: string,
+    limit = 100,
+    offset = 0,
+  ) {
+    const campaign = await this.ensureCampaign(facebookPageId, user);
+    const take = Math.min(200, Math.max(1, Number(limit) || 100));
+    const skip = Math.max(0, Number(offset) || 0);
+
+    const where: any = { campaignId: campaign.id };
+    if (statusFilter === 'PENDING') {
+      where.status = { in: ['PENDING', 'PROCESSING'] };
+    } else if (statusFilter === 'HISTORY') {
+      where.status = { in: ['POSTED', 'FAILED'] };
+    } else if (statusFilter) {
+      where.status = statusFilter;
+    }
+
+    const orderBy: any =
+      statusFilter === 'HISTORY'
+        ? [{ postedAt: 'desc' }, { updatedAt: 'desc' }]
+        : [{ sequenceNo: 'asc' }];
+
+    const [items, total] = await Promise.all([
+      this.prisma.imageQueueItem.findMany({
+        where,
+        orderBy,
+        take,
+        skip,
+      }),
+      this.prisma.imageQueueItem.count({ where }),
+    ]);
+
+    return { items, total, campaignId: campaign.id };
+  }
+
+  async updateItemCaption(itemId: string, user: any, caption: string) {
+    const item = await this.prisma.imageQueueItem.findUnique({ where: { id: itemId } });
+    if (!item) throw new NotFoundException('Queue item not found.');
+    await this.assertCampaignAccess(item.campaignId, user);
+
+    if (item.status === 'POSTED') {
+      throw new BadRequestException('Cannot edit an already posted item.');
+    }
+
+    const trimmed = (caption || '').trim();
+    const normalized = trimmed.toLowerCase().replace(/\s+/g, ' ').trim();
+    const captionHash = crypto.createHash('sha256').update(normalized).digest('hex');
+
+    if (normalized.length > 0) {
+      const conflict = await this.prisma.imageQueueItem.findFirst({
+        where: {
+          campaignId: item.campaignId,
+          captionHash,
+          id: { not: item.id },
+        },
+        select: { id: true, sequenceNo: true },
+      });
+      if (conflict) {
+        throw new BadRequestException(
+          `This caption already exists on sequence #${conflict.sequenceNo}. Duplicates are blocked.`,
+        );
+      }
+    }
+
+    return this.prisma.imageQueueItem.update({
+      where: { id: item.id },
+      data: { caption: trimmed, captionHash },
+    });
+  }
+
+  async moveItemSequence(itemId: string, user: any, direction: 'up' | 'down') {
+    const item = await this.prisma.imageQueueItem.findUnique({ where: { id: itemId } });
+    if (!item) throw new NotFoundException('Queue item not found.');
+    await this.assertCampaignAccess(item.campaignId, user);
+
+    if (item.status !== 'PENDING') {
+      throw new BadRequestException('Only PENDING items can be reordered.');
+    }
+
+    const neighbor = await this.prisma.imageQueueItem.findFirst({
+      where: {
+        campaignId: item.campaignId,
+        status: 'PENDING',
+        sequenceNo: direction === 'up' ? { lt: item.sequenceNo } : { gt: item.sequenceNo },
+      },
+      orderBy: { sequenceNo: direction === 'up' ? 'desc' : 'asc' },
+    });
+
+    if (!neighbor) return { swapped: false };
+
+    await this.prisma.$transaction([
+      this.prisma.imageQueueItem.update({
+        where: { id: item.id },
+        data: { sequenceNo: neighbor.sequenceNo },
+      }),
+      this.prisma.imageQueueItem.update({
+        where: { id: neighbor.id },
+        data: { sequenceNo: item.sequenceNo },
+      }),
+    ]);
+
+    return { swapped: true };
+  }
+
+  async retryFailedItem(itemId: string, user: any) {
+    const item = await this.prisma.imageQueueItem.findUnique({ where: { id: itemId } });
+    if (!item) throw new NotFoundException('Queue item not found.');
+    await this.assertCampaignAccess(item.campaignId, user);
+
+    if (item.status !== 'FAILED') {
+      throw new BadRequestException('Only FAILED items can be retried.');
+    }
+    if (!item.megaUrl) {
+      throw new BadRequestException('Cloud media URL is missing for this item.');
+    }
+
+    return this.prisma.imageQueueItem.update({
+      where: { id: item.id },
+      data: { status: 'PENDING', errorMessage: null },
+    });
+  }
+
+  async deleteQueueItem(itemId: string, user: any) {
+    const item = await this.prisma.imageQueueItem.findUnique({ where: { id: itemId } });
+    if (!item) throw new NotFoundException('Queue item not found.');
+    const campaign = await this.assertCampaignAccess(item.campaignId, user);
+
+    if (item.megaUrl) {
+      const megaEmail = campaign.user?.megaEmail || undefined;
+      const megaPassword = campaign.user?.megaPassword || undefined;
+      await this.megaService.deleteFile(item.megaUrl, megaEmail, megaPassword).catch(() => false);
+    }
+
+    await this.prisma.imageQueueItem.delete({ where: { id: item.id } });
+    return { deleted: true };
+  }
+
+  async clearPendingQueue(facebookPageId: string, user: any) {
+    const campaign = await this.ensureCampaign(facebookPageId, user);
+    const pendingItems = await this.prisma.imageQueueItem.findMany({
+      where: { campaignId: campaign.id, status: { in: ['PENDING', 'FAILED'] } },
+      select: { id: true, megaUrl: true },
+    });
+
+    const megaEmail = campaign.user?.megaEmail || undefined;
+    const megaPassword = campaign.user?.megaPassword || undefined;
+
+    for (const item of pendingItems) {
+      if (item.megaUrl) {
+        await this.megaService.deleteFile(item.megaUrl, megaEmail, megaPassword).catch(() => false);
+      }
+    }
+
+    const res = await this.prisma.imageQueueItem.deleteMany({
+      where: { campaignId: campaign.id, status: { in: ['PENDING', 'FAILED'] } },
+    });
+
+    return { deletedCount: res.count };
+  }
+
+  async postNextNow(facebookPageId: string, user: any) {
+    const campaign = await this.ensureCampaign(facebookPageId, user);
+    return this.executeSinglePostForCampaign(campaign.id, true);
+  }
+
+  async runScheduledTick() {
+    if (this.isTickRunning) return;
+    this.isTickRunning = true;
+
+    try {
+      const now = new Date();
+      const todayPkt = this.getPktDateStr(now);
+
+      // Reset daily counter cleanly when PKT date rolls over
+      await this.prisma.imageCampaign.updateMany({
+        where: {
+          OR: [{ lastPostedDatePkt: { not: todayPkt } }, { lastPostedDatePkt: null }],
+        },
+        data: {
+          postedToday: 0,
+          lastPostedDatePkt: todayPkt,
+        },
+      });
+
+      const dueCampaigns = await this.prisma.imageCampaign.findMany({
+        where: {
+          isActive: true,
+          OR: [{ nextRunAt: null }, { nextRunAt: { lte: now } }],
+        },
+        include: { facebookPage: true },
+      });
+
+      for (const campaign of dueCampaigns) {
+        if (campaign.facebookPage.status !== 'ACTIVE') continue;
+
+        if (campaign.postedToday >= campaign.postsPerDay) {
+          const tomorrowStart = new Date(
+            this.getPktStartDate(todayPkt, campaign.startTimePkt).getTime() + 24 * 60 * 60 * 1000,
+          );
+          await this.prisma.imageCampaign.update({
+            where: { id: campaign.id },
+            data: { nextRunAt: tomorrowStart },
+          });
+          continue;
+        }
+
+        const startToday = this.getPktStartDate(todayPkt, campaign.startTimePkt);
+        if (campaign.postedToday === 0 && now.getTime() < startToday.getTime()) {
+          await this.prisma.imageCampaign.update({
+            where: { id: campaign.id },
+            data: { nextRunAt: startToday },
+          });
+          continue;
+        }
+
+        await this.executeSinglePostForCampaign(campaign.id, false);
+      }
+    } finally {
+      this.isTickRunning = false;
+    }
+  }
+
+  private async executeSinglePostForCampaign(campaignId: string, isManual: boolean) {
+    const campaign = await this.prisma.imageCampaign.findUnique({
+      where: { id: campaignId },
+      include: {
+        facebookPage: true,
+        user: { select: { id: true, megaEmail: true, megaPassword: true } },
+      },
+    });
+
+    if (!campaign) {
+      if (isManual) throw new NotFoundException('Campaign not found.');
+      return { posted: false, reason: 'Campaign not found' };
+    }
+
+    const nextItem = await this.prisma.imageQueueItem.findFirst({
+      where: { campaignId: campaign.id, status: 'PENDING' },
+      orderBy: { sequenceNo: 'asc' },
+    });
+
+    if (!nextItem) {
+      if (isManual) {
+        throw new BadRequestException('No pending images left in queue for this page.');
+      }
+      // Pause nextRunAt until midnight/new upload check so empty campaigns stay quiet
+      const nextCheck = new Date(Date.now() + 15 * 60 * 1000);
+      await this.prisma.imageCampaign.update({
+        where: { id: campaign.id },
+        data: { nextRunAt: nextCheck },
+      });
+      return { posted: false, reason: 'Queue empty' };
+    }
+
+    // Atomic lock so scheduler + manual button never double-post the same item
+    const lock = await this.prisma.imageQueueItem.updateMany({
+      where: { id: nextItem.id, status: 'PENDING' },
+      data: { status: 'PROCESSING', attempts: { increment: 1 } },
+    });
+
+    if (lock.count === 0) {
+      if (isManual) throw new BadRequestException('Next item is already processing.');
+      return { posted: false, reason: 'Locked by concurrent worker' };
+    }
+
+    let tempFilePath: string | null = null;
+    try {
+      if (!nextItem.megaUrl) {
+        throw new Error('Missing cloud storage link for queued image.');
+      }
+
+      tempFilePath = await this.megaService.downloadFile(nextItem.megaUrl);
+      let imageBuffer: Buffer = fs.readFileSync(tempFilePath);
+
+      if (campaign.stripMetadata) {
+        imageBuffer = stripImageMetadata(imageBuffer, nextItem.mimeType);
+      }
+
+      let finalCaption = (nextItem.caption || '').trim();
+      const hashtags = (campaign.customHashtags || '').trim();
+      if (hashtags) {
+        finalCaption = finalCaption ? `${finalCaption}\n\n${hashtags}` : hashtags;
+      }
+
+      const fbRes = await this.facebookService.uploadPhoto(
+        campaign.facebookPage.pageId,
+        campaign.facebookPage.accessToken,
+        imageBuffer,
+        finalCaption || undefined,
+        nextItem.originalFilename || 'photo.jpg',
+      );
+
+      const fbPostId = fbRes?.post_id || fbRes?.id || null;
+      const now = new Date();
+      const todayPkt = this.getPktDateStr(now);
+
+      // Immediately discard image binary from MEGA cloud so it can never clutter or repeat
+      let discarded = false;
+      try {
+        const megaEmail = campaign.user?.megaEmail || undefined;
+        const megaPassword = campaign.user?.megaPassword || undefined;
+        discarded = await this.megaService.deleteFile(nextItem.megaUrl, megaEmail, megaPassword);
+      } catch (delErr: any) {
+        this.logger.warn(
+          `[Image AutoPost] Posted #${nextItem.sequenceNo} (${nextItem.originalFilename}), but cloud cleanup failed: ${delErr?.message}`,
+        );
+      }
+
+      await this.prisma.imageQueueItem.update({
+        where: { id: nextItem.id },
+        data: {
+          status: 'POSTED',
+          facebookPostId: fbPostId,
+          postedAt: now,
+          megaUrl: null,
+          discardedFromCloud: discarded,
+          errorMessage: null,
+        },
+      });
+
+      const currentPostedToday = campaign.lastPostedDatePkt === todayPkt ? campaign.postedToday : 0;
+      const newPostedToday = currentPostedToday + 1;
+      const nextRunAt = this.computeNextRunAt({
+        isActive: campaign.isActive,
+        postsPerDay: campaign.postsPerDay,
+        intervalMinutes: campaign.intervalMinutes,
+        startTimePkt: campaign.startTimePkt,
+        postedToday: newPostedToday,
+        lastPostedDatePkt: todayPkt,
+        lastPostedAt: now,
+        now,
+      });
+
+      await this.prisma.imageCampaign.update({
+        where: { id: campaign.id },
+        data: {
+          postedToday: newPostedToday,
+          lastPostedDatePkt: todayPkt,
+          lastPostedAt: now,
+          nextRunAt,
+          lastError: null,
+        },
+      });
+
+      await this.logsService.log(
+        'INFO',
+        `[Image AutoPost] Posted #${nextItem.sequenceNo} (${nextItem.originalFilename}) to ${campaign.facebookPage.name} (${newPostedToday}/${campaign.postsPerDay} today)`,
+        { facebookPostId: fbPostId, pageId: campaign.facebookPageId },
+        campaign.userId,
+      );
+
+      return {
+        posted: true,
+        itemId: nextItem.id,
+        sequenceNo: nextItem.sequenceNo,
+        originalFilename: nextItem.originalFilename,
+        facebookPostId: fbPostId,
+        discardedFromCloud: discarded,
+        postedToday: newPostedToday,
+        postsPerDay: campaign.postsPerDay,
+        nextRunAt,
+      };
+    } catch (err: any) {
+      const errMsg = (err?.message || 'Image publish failed').toString().slice(0, 500);
+      await this.prisma.imageQueueItem.update({
+        where: { id: nextItem.id },
+        data: {
+          status: 'FAILED',
+          errorMessage: errMsg,
+        },
+      });
+
+      const backoffNextRun = new Date(
+        Date.now() + Math.min(campaign.intervalMinutes, 10) * 60 * 1000,
+      );
+      await this.prisma.imageCampaign.update({
+        where: { id: campaign.id },
+        data: {
+          lastError: errMsg,
+          nextRunAt: campaign.isActive ? backoffNextRun : null,
+        },
+      });
+
+      await this.logsService.log(
+        'ERROR',
+        `[Image AutoPost] Failed #${nextItem.sequenceNo} (${nextItem.originalFilename}) on ${campaign.facebookPage.name}: ${errMsg}`,
+        { pageId: campaign.facebookPageId },
+        campaign.userId,
+      );
+
+      if (isManual) {
+        throw new BadRequestException(errMsg);
+      }
+      return { posted: false, reason: errMsg };
+    } finally {
+      if (tempFilePath && fs.existsSync(tempFilePath)) {
+        try {
+          fs.unlinkSync(tempFilePath);
+        } catch {}
+      }
+    }
+  }
+}

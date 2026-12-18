@@ -14,7 +14,8 @@ import {
   User, 
   LogOut,
   Bell,
-  Repeat
+  Repeat,
+  Image as ImageIcon
 } from 'lucide-react';
 import NotificationDrawer, { AlertItem } from '@/components/NotificationDrawer';
 
@@ -126,6 +127,7 @@ export default function DashboardLayout({
     { name: 'Facebook Pages', href: '/dashboard/pages', icon: Globe },
     { name: 'Mappings', href: '/dashboard/mappings', icon: Workflow },
     { name: 'X AutoPost', href: '/dashboard/x-poster', icon: Repeat },
+    { name: 'Image AutoPost', href: '/dashboard/image-poster', icon: ImageIcon },
     { name: 'Upload to Cloud', href: '/dashboard/upload', icon: CloudUpload },
     { name: 'Upload History', href: '/dashboard/history', icon: History },
   ];

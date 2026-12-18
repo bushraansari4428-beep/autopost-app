@@ -1,0 +1,213 @@
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { stripImageMetadata } from './image-metadata.util';
+import { ImagePosterService } from './image-poster.service';
+
+describe('ImagePoster Unit Verification', () => {
+  describe('stripImageMetadata', () => {
+    it('strips JPEG APP1 EXIF & COM segments while preserving JFIF & SOS/EOI', () => {
+      const soi = Buffer.from([0xff, 0xd8]);
+      const app0 = Buffer.from([0xff, 0xe0, 0x00, 0x04, 0x4a, 0x46]); // APP0 JFIF
+      const app1Exif = Buffer.from([0xff, 0xe1, 0x00, 0x06, 0x45, 0x78, 0x69, 0x66]); // APP1 EXIF
+      const com = Buffer.from([0xff, 0xfe, 0x00, 0x05, 0x61, 0x62, 0x63]); // COM
+      const sosAndEoi = Buffer.from([0xff, 0xda, 0x11, 0x22, 0xff, 0xd9]);
+
+      const dirtyJpeg = Buffer.concat([soi, app0, app1Exif, com, sosAndEoi]);
+      const cleanJpeg = stripImageMetadata(dirtyJpeg, 'image/jpeg');
+
+      expect(cleanJpeg.equals(Buffer.concat([soi, app0, sosAndEoi]))).toBe(true);
+    });
+
+    it('strips PNG eXIf and tEXt chunks while preserving IHDR, IDAT, IEND', () => {
+      const makeChunk = (type: string, data: Buffer) => {
+        const len = Buffer.alloc(4);
+        len.writeUInt32BE(data.length, 0);
+        const typeBuf = Buffer.from(type, 'ascii');
+        const crc = Buffer.alloc(4, 0);
+        return Buffer.concat([len, typeBuf, data, crc]);
+      };
+
+      const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const ihdr = makeChunk('IHDR', Buffer.from([1, 2, 3, 4]));
+      const text = makeChunk('tEXt', Buffer.from('Software\0Midjourney'));
+      const exif = makeChunk('eXIf', Buffer.from([0x4d, 0x4d, 0x00, 0x2a]));
+      const idat = makeChunk('IDAT', Buffer.from([9, 8, 7]));
+      const iend = makeChunk('IEND', Buffer.alloc(0));
+
+      const dirtyPng = Buffer.concat([sig, ihdr, text, exif, idat, iend]);
+      const cleanPng = stripImageMetadata(dirtyPng, 'image/png');
+
+      expect(cleanPng.equals(Buffer.concat([sig, ihdr, idat, iend]))).toBe(true);
+    });
+  });
+
+  describe('ImagePosterService upload deduplication & sequential post + auto-discard', () => {
+    it('blocks duplicate images/captions across pending & posted history', async () => {
+      const imgA = Buffer.from('fake-image-A-bytes');
+      const imgB = Buffer.from('fake-image-B-bytes');
+      const hashA = crypto.createHash('sha256').update(imgA).digest('hex');
+      const capHashA = crypto.createHash('sha256').update('hello world caption').digest('hex');
+
+      const prismaMock: any = {
+        facebookPage: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'page-uuid-1',
+            pageId: '123456',
+            name: 'Demo Page',
+            userId: 'user-1',
+            status: 'ACTIVE',
+            user: { id: 'user-1', megaEmail: null, megaPassword: null },
+          }),
+        },
+        imageCampaign: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'camp-1',
+            userId: 'user-1',
+            facebookPageId: 'page-uuid-1',
+            isActive: true,
+            postsPerDay: 6,
+            intervalMinutes: 120,
+            startTimePkt: '09:00',
+            stripMetadata: true,
+            postedToday: 0,
+            lastPostedDatePkt: '2026-12-18',
+            lastPostedAt: null,
+            nextRunAt: new Date(),
+            user: { id: 'user-1', megaEmail: null, megaPassword: null },
+            facebookPage: { id: 'page-uuid-1', pageId: '123456', name: 'Demo Page', status: 'ACTIVE' },
+          }),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        imageQueueItem: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              imageHash: hashA,
+              captionHash: capHashA,
+              caption: 'Hello World Caption',
+              sequenceNo: 1,
+            },
+          ]),
+          create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'item-2', ...data })),
+        },
+      };
+
+      const megaMock: any = {
+        uploadFile: jest.fn().mockResolvedValue('https://mega.nz/file/new#key'),
+      };
+      const fbMock: any = {};
+      const logsMock: any = { log: jest.fn().mockResolvedValue(undefined) };
+
+      const service = new ImagePosterService(prismaMock, fbMock, megaMock, logsMock);
+
+      const res = await service.uploadBatch(
+        'page-uuid-1',
+        { id: 'user-1', role: 'ADMIN' },
+        [
+          { originalname: '01.jpg', buffer: imgA, mimetype: 'image/jpeg' } as any,
+          { originalname: '02.jpg', buffer: imgB, mimetype: 'image/jpeg' } as any,
+        ],
+        JSON.stringify([
+          { originalFilename: '01.jpg', caption: 'Duplicate image A' },
+          { originalFilename: '02.jpg', caption: 'Hello World Caption' },
+        ]),
+      );
+
+      expect(res.uploaded).toBe(0);
+      expect(res.skippedDuplicateImage).toBe(1);
+      expect(res.skippedDuplicateCaption).toBe(1);
+    });
+
+    it('posts next sequence item to Facebook, discards from MEGA, and marks POSTED', async () => {
+      const tmpFile = path.join(os.tmpdir(), `img-test-${Date.now()}.jpg`);
+      fs.writeFileSync(tmpFile, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+      try {
+        const prismaMock: any = {
+          facebookPage: {
+            findUnique: jest.fn().mockResolvedValue({
+              id: 'page-uuid-1',
+              pageId: '123456',
+              name: 'Demo Page',
+              userId: 'user-1',
+              status: 'ACTIVE',
+              accessToken: 'fb-token',
+              user: { id: 'user-1', megaEmail: null, megaPassword: null },
+            }),
+          },
+          imageCampaign: {
+            findUnique: jest.fn().mockResolvedValue({
+              id: 'camp-1',
+              userId: 'user-1',
+              facebookPageId: 'page-uuid-1',
+              isActive: true,
+              postsPerDay: 6,
+              intervalMinutes: 120,
+              startTimePkt: '09:00',
+              customHashtags: '#daily',
+              stripMetadata: true,
+              postedToday: 0,
+              lastPostedDatePkt: '2026-12-18',
+              lastPostedAt: null,
+              nextRunAt: new Date(),
+              user: { id: 'user-1', megaEmail: null, megaPassword: null },
+              facebookPage: {
+                id: 'page-uuid-1',
+                pageId: '123456',
+                name: 'Demo Page',
+                accessToken: 'fb-token',
+                status: 'ACTIVE',
+              },
+            }),
+            update: jest.fn().mockResolvedValue({}),
+          },
+          imageQueueItem: {
+            findFirst: jest.fn().mockResolvedValue({
+              id: 'item-1',
+              campaignId: 'camp-1',
+              sequenceNo: 1,
+              originalFilename: '001.jpg',
+              caption: 'Morning vibe',
+              megaUrl: 'https://mega.nz/file/abc#xyz',
+              mimeType: 'image/jpeg',
+              status: 'PENDING',
+            }),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+            update: jest.fn().mockResolvedValue({}),
+          },
+        };
+
+        const megaMock: any = {
+          downloadFile: jest.fn().mockResolvedValue(tmpFile),
+          deleteFile: jest.fn().mockResolvedValue(true),
+        };
+        const fbMock: any = {
+          uploadPhoto: jest.fn().mockResolvedValue({ id: 'fb_photo_1', post_id: '123456_999' }),
+        };
+        const logsMock: any = { log: jest.fn().mockResolvedValue(undefined) };
+
+        const service = new ImagePosterService(prismaMock, fbMock, megaMock, logsMock);
+        const result: any = await service.postNextNow('page-uuid-1', { id: 'user-1', role: 'ADMIN' });
+
+        expect(result.posted).toBe(true);
+        expect(result.facebookPostId).toBe('123456_999');
+        expect(result.discardedFromCloud).toBe(true);
+        expect(fbMock.uploadPhoto).toHaveBeenCalledWith(
+          '123456',
+          'fb-token',
+          expect.any(Buffer),
+          'Morning vibe\n\n#daily',
+          '001.jpg',
+        );
+        expect(megaMock.deleteFile).toHaveBeenCalledWith(
+          'https://mega.nz/file/abc#xyz',
+          undefined,
+          undefined,
+        );
+      } finally {
+        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+      }
+    });
+  });
+});

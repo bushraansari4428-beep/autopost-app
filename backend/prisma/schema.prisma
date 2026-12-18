@@ -32,6 +32,7 @@ model User {
   whatsappConfig        WhatsAppConfig?
   twitterConfig         TwitterConfig?
   twitterAccounts       TwitterAccount[]
+  imageCampaigns        ImageCampaign[]
   deviceId              String?
   createdAt             DateTime       @default(now())
 }
@@ -53,6 +54,7 @@ model FacebookPage {
   mappings         Mapping[]
   uploads          UploadHistory[]
   twitterRoutes    TwitterPageRoute[]
+  imageCampaign    ImageCampaign?
   
   // Kept to avoid Prisma data loss errors during deployment
   driveFolderId    String?
@@ -397,5 +399,55 @@ model TwitterPostHistory {
 
   @@unique([tweetId, facebookPageId])
 }
+
+model ImageCampaign {
+  id                String           @id @default(uuid())
+  userId            String
+  user              User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  facebookPageId    String           @unique
+  facebookPage      FacebookPage     @relation(fields: [facebookPageId], references: [id], onDelete: Cascade)
+  isActive          Boolean          @default(true)
+  postsPerDay       Int              @default(6)
+  intervalMinutes   Int              @default(120)
+  startTimePkt      String           @default("09:00")
+  customHashtags    String?
+  stripMetadata     Boolean          @default(true)
+  postedToday       Int              @default(0)
+  lastPostedDatePkt String?
+  lastPostedAt      DateTime?
+  nextRunAt         DateTime?
+  lastError         String?
+  items             ImageQueueItem[]
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+}
+
+model ImageQueueItem {
+  id                 String        @id @default(uuid())
+  campaignId         String
+  campaign           ImageCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  facebookPageId     String
+  sequenceNo         Int
+  originalFilename   String
+  caption            String
+  imageHash          String
+  captionHash        String
+  megaUrl            String?
+  mimeType           String        @default("image/jpeg")
+  fileSizeBytes      Int           @default(0)
+  status             String        @default("PENDING") // PENDING | PROCESSING | POSTED | FAILED
+  facebookPostId     String?
+  errorMessage       String?
+  attempts           Int           @default(0)
+  postedAt           DateTime?
+  discardedFromCloud Boolean       @default(false)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  @@index([campaignId, status, sequenceNo])
+  @@index([campaignId, captionHash])
+  @@unique([campaignId, imageHash])
+}
+
 
 
