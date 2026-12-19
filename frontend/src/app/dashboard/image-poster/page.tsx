@@ -1150,7 +1150,10 @@ export default function ImageAutoPostPage() {
                         type="file"
                         multiple
                         accept="image/*,.zip"
-                        onChange={(e) => handleImagesOrZipPicked(e.target.files)}
+                        onChange={(e) => {
+                          handleImagesOrZipPicked(e.target.files);
+                          e.target.value = '';
+                        }}
                         className="hidden"
                       />
                     </label>
@@ -1162,7 +1165,10 @@ export default function ImageAutoPostPage() {
                         multiple
                         // @ts-expect-error webkitdirectory is supported by Chromium/Edge/Firefox
                         webkitdirectory=""
-                        onChange={(e) => handleImagesOrZipPicked(e.target.files)}
+                        onChange={(e) => {
+                          handleImagesOrZipPicked(e.target.files);
+                          e.target.value = '';
+                        }}
                         className="hidden"
                       />
                     </label>
@@ -1189,23 +1195,38 @@ export default function ImageAutoPostPage() {
                       <FileText className="w-3.5 h-3.5 text-emerald-400" />
                       2. Captions File (.txt / .csv)
                     </span>
-                    <label className="cursor-pointer text-[11px] font-semibold text-emerald-400 hover:underline">
-                      {captionFileName || 'Load .txt / .csv'}
-                      <input
-                        type="file"
-                        accept=".txt,.csv,text/plain,text/csv"
-                        onChange={(e) => handleCaptionFilePicked(e.target.files)}
-                        className="hidden"
-                      />
-                    </label>
+                    {(captionFileName || captionText) && (
+                      <button
+                        onClick={() => {
+                          setCaptionFileName('');
+                          setCaptionText('');
+                        }}
+                        className="text-[11px] text-rose-400 hover:underline"
+                      >
+                        Clear ({parsedCaptions.entries.length})
+                      </button>
+                    )}
                   </div>
 
+                  <label className="block w-full cursor-pointer px-3 py-2.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/30 text-xs font-semibold text-emerald-300 text-center transition truncate">
+                    {captionFileName ? `Loaded: ${captionFileName}` : 'Select .CSV or .TXT File'}
+                    <input
+                      type="file"
+                      accept=".txt,.csv,text/plain,text/csv,application/vnd.ms-excel"
+                      onChange={(e) => {
+                        handleCaptionFilePicked(e.target.files);
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+
                   <textarea
-                    rows={4}
+                    rows={2}
                     value={captionText}
                     onChange={(e) => setCaptionText(e.target.value)}
-                    placeholder={`Paste captions or load a .txt / .csv file:\n1. First post caption...\n2. Second post caption...\n\nOr CSV: filename,caption`}
-                    className="w-full px-3 py-2 rounded-lg bg-[#111622] border border-white/10 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-emerald-500"
+                    placeholder="Optional: or paste captions directly here (1. ... / CSV)..."
+                    className="w-full px-3 py-1.5 rounded-lg bg-[#111622] border border-white/10 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-emerald-500"
                   />
                   <div className="text-[11px] text-slate-400 flex items-center justify-between">
                     <span>Detected mode: <strong className="text-slate-200">{parsedCaptions.mode}</strong></span>

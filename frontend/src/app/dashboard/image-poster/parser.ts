@@ -92,7 +92,7 @@ export function parseCaptionText(rawInput: string, filenameHint = ''): ParsedCap
   }
 
   const isCsv =
-    filenameHint.toLowerCase().endsWith('.csv') ||
+    filenameHint.trim().toLowerCase().endsWith('.csv') ||
     /^(filename|file|image|name)\s*,\s*caption/im.test(cleaned.split('\n')[0] || '');
 
   if (isCsv) {
