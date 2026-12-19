@@ -100,10 +100,35 @@ export function parseCaptionText(rawInput: string, filenameHint = ''): ParsedCap
     if (rows.length > 0) {
       const header = rows[0].map((h) => h.toLowerCase());
       const fileIdx = header.findIndex((h) =>
-        ['filename', 'file', 'image', 'image_name', 'imagename', 'name'].includes(h),
+        [
+          'filename',
+          'file_name',
+          'file name',
+          'file',
+          'image',
+          'image_name',
+          'imagename',
+          'image_file',
+          'photo',
+          'img',
+          'pic',
+          'name',
+        ].includes(h),
       );
       const capIdx = header.findIndex((h) =>
-        ['caption', 'captions', 'text', 'description', 'post'].includes(h),
+        [
+          'caption',
+          'captions',
+          'text',
+          'description',
+          'desc',
+          'post',
+          'post_caption',
+          'message',
+          'content',
+          'title',
+          'body',
+        ].includes(h),
       );
 
       if (fileIdx !== -1 && capIdx !== -1) {
@@ -122,8 +147,9 @@ export function parseCaptionText(rawInput: string, filenameHint = ''): ParsedCap
         return { mode: 'csv-ordered', entries };
       }
 
-      // Headerless CSV: 2+ columns -> col0 filename, col1 caption; 1 column -> caption
-      const hasTwoCols = rows[0].length >= 2 && /\.(jpe?g|png|webp|gif|\d+)/i.test(rows[0][0]);
+      // Headerless CSV: 2+ columns -> col0 filename/number, col1 caption; 1 column -> caption
+      const hasTwoCols =
+        rows[0].length >= 2 && (/\.(jpe?g|png|webp|gif)$/i.test(rows[0][0]) || /^\d+$/.test(rows[0][0]));
       if (hasTwoCols) {
         return {
           mode: 'csv-mapped',
@@ -210,18 +236,27 @@ export function pairImagesWithCaptions(
   if (parsed.mode === 'csv-mapped') {
     const byExact = new Map<string, string>();
     const byStem = new Map<string, string>();
+    const byNumericStem = new Map<string, string>();
     for (const entry of parsed.entries) {
       const fn = (entry.filename || '').trim().toLowerCase();
       if (!fn) continue;
       if (!byExact.has(fn)) byExact.set(fn, entry.caption);
       const stem = stripExtension(fn).toLowerCase();
       if (stem && !byStem.has(stem)) byStem.set(stem, entry.caption);
+      if (/^\d+$/.test(stem)) {
+        const numKey = String(Number(stem));
+        if (!byNumericStem.has(numKey)) byNumericStem.set(numKey, entry.caption);
+      }
     }
 
     return sorted.map((file, idx) => {
       const lowerName = file.name.toLowerCase();
       const stem = stripExtension(lowerName);
-      const matched = byExact.get(lowerName) ?? byStem.get(stem);
+      const numKey = /^\d+$/.test(stem) ? String(Number(stem)) : '';
+      const matched =
+        byExact.get(lowerName) ??
+        byStem.get(stem) ??
+        (numKey ? byNumericStem.get(numKey) : undefined);
       return {
         sequenceIndex: idx + 1,
         file,
@@ -268,3 +303,35 @@ export function computeDailySlots(
   }
   return slots;
 }
+
+export function buildAdaptiveBatches<T extends { file: File }>(
+  items: T[],
+  maxFiles = 4,
+  maxBytes = 10 * 1024 * 1024,
+): T[][] {
+  const batches: T[][] = [];
+  let current: T[] = [];
+  let currentBytes = 0;
+
+  for (const item of items) {
+    const fileSize = item.file?.size || 0;
+    const wouldExceedFiles = current.length >= maxFiles;
+    const wouldExceedBytes = current.length > 0 && currentBytes + fileSize > maxBytes;
+
+    if (wouldExceedFiles || wouldExceedBytes) {
+      batches.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+
+    current.push(item);
+    currentBytes += fileSize;
+  }
+
+  if (current.length > 0) {
+    batches.push(current);
+  }
+
+  return batches;
+}
+

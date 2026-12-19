@@ -33,12 +33,24 @@ import {
 import ToastContainer, { ToastMessage } from '@/components/Toast';
 import ConfirmModal from '@/components/ConfirmModal';
 import {
+  buildAdaptiveBatches,
   computeDailySlots,
   isSupportedImageFilename,
   PairedPreviewItem,
   parseCaptionText,
   pairImagesWithCaptions,
 } from './parser';
+
+const DIRECT_BACKEND_URL = (
+  process.env.NEXT_PUBLIC_API_URL || 'https://autopost-app-1.onrender.com'
+).replace(/\/+$/, '');
+
+function getUploadUrl(pageId: string): string {
+  if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
+    return `/api/image-poster/campaigns/${pageId}/upload-batch`;
+  }
+  return `${DIRECT_BACKEND_URL}/image-poster/campaigns/${pageId}/upload-batch`;
+}
 
 interface PageSummary {
   page: {
@@ -380,51 +392,64 @@ export default function ImageAutoPostPage() {
   const handleStartBatchUpload = async () => {
     if (!selectedSummary || pairedPreview.length === 0) return;
     setUploadingPack(true);
-    const BATCH_SIZE = 10;
-    const totalBatches = Math.ceil(pairedPreview.length / BATCH_SIZE);
+    const batches = buildAdaptiveBatches(pairedPreview, 4, 10 * 1024 * 1024);
+    const totalBatches = batches.length;
+    const uploadEndpoint = getUploadUrl(selectedSummary.page.id);
     let totalUploaded = 0;
     let totalDupImg = 0;
     let totalDupCap = 0;
     let totalFailed = 0;
+    let processedCount = 0;
 
     setUploadProgress({ done: 0, total: pairedPreview.length, batch: 0, totalBatches });
 
+    const sendBatch = async (chunk: PairedPreviewItem[]) => {
+      const formData = new FormData();
+      const meta = chunk.map((item) => ({
+        originalFilename: item.filename,
+        caption: item.caption,
+        sequenceNo: item.sequenceIndex,
+      }));
+      for (const item of chunk) {
+        formData.append('files', item.file, item.filename);
+      }
+      formData.append('items', JSON.stringify(meta));
+
+      return fetch(uploadEndpoint, {
+        method: 'POST',
+        headers: authHeaders(false),
+        body: formData,
+      });
+    };
+
     try {
       for (let b = 0; b < totalBatches; b++) {
-        const chunk = pairedPreview.slice(b * BATCH_SIZE, (b + 1) * BATCH_SIZE);
-        const formData = new FormData();
-        const meta = chunk.map((item) => ({
-          originalFilename: item.filename,
-          caption: item.caption,
-          sequenceNo: item.sequenceIndex,
-        }));
+        const chunk = batches[b];
+        let res: Response | null = null;
+        let data: any = null;
 
-        for (const item of chunk) {
-          formData.append('files', item.file, item.filename);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            res = await sendBatch(chunk);
+            data = await res.json().catch(() => null);
+            if (res.ok) break;
+          } catch {
+            res = null;
+          }
         }
-        formData.append('items', JSON.stringify(meta));
 
-        const res = await fetch(
-          `/api/image-poster/campaigns/${selectedSummary.page.id}/upload-batch`,
-          {
-            method: 'POST',
-            headers: authHeaders(false),
-            body: formData,
-          },
-        );
-
-        const data = await res.json();
-        if (!res.ok) {
+        if (!res || !res.ok) {
           totalFailed += chunk.length;
         } else {
-          totalUploaded += data.uploaded || 0;
-          totalDupImg += data.skippedDuplicateImage || 0;
-          totalDupCap += data.skippedDuplicateCaption || 0;
-          totalFailed += data.failed || 0;
+          totalUploaded += data?.uploaded || 0;
+          totalDupImg += data?.skippedDuplicateImage || 0;
+          totalDupCap += data?.skippedDuplicateCaption || 0;
+          totalFailed += data?.failed || 0;
         }
 
+        processedCount += chunk.length;
         setUploadProgress({
-          done: Math.min((b + 1) * BATCH_SIZE, pairedPreview.length),
+          done: processedCount,
           total: pairedPreview.length,
           batch: b + 1,
           totalBatches,
@@ -1191,17 +1216,35 @@ export default function ImageAutoPostPage() {
 
               {/* Pairing Preview Table */}
               <div className="rounded-xl bg-[#0d1117] border border-white/10 overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between">
+                <div className="px-4 py-2.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-300">
-                    Live Pairing Preview ({pairedPreview.length} pairs)
+                    Live Pairing Preview ({pairedPreview.length} pairs
+                    {pairedPreview.length > 0 && (
+                      <>
+                        {' • '}
+                        {(
+                          pairedPreview.reduce((sum, i) => sum + (i.file?.size || 0), 0) /
+                          (1024 * 1024)
+                        ).toFixed(1)}{' '}
+                        MB
+                      </>
+                    )}
+                    )
                   </span>
-                  {rawImageFiles.length > 0 &&
-                    parsedCaptions.entries.length > 0 &&
-                    rawImageFiles.length !== parsedCaptions.entries.length && (
-                      <span className="text-[11px] text-amber-400 font-medium">
-                        Count note: {rawImageFiles.length} images vs {parsedCaptions.entries.length} captions
+                  <div className="flex items-center gap-3 text-[11px]">
+                    {pairedPreview.some((p) => p.matchedBy === 'csv-filename') && (
+                      <span className="text-emerald-400 font-medium">
+                        {pairedPreview.filter((p) => p.matchedBy === 'csv-filename').length} matched by filename
                       </span>
                     )}
+                    {rawImageFiles.length > 0 &&
+                      parsedCaptions.entries.length > 0 &&
+                      rawImageFiles.length !== parsedCaptions.entries.length && (
+                        <span className="text-amber-400 font-medium">
+                          Count note: {rawImageFiles.length} images vs {parsedCaptions.entries.length} captions
+                        </span>
+                      )}
+                  </div>
                 </div>
 
                 {pairedPreview.length === 0 ? (

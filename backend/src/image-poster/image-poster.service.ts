@@ -443,13 +443,25 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
         const safeBaseName = originalFilename.replace(/[^\w.\-() ]+/g, '_');
         maxSequence += 1;
         const seqName = `${String(maxSequence).padStart(5, '0')}_${safeBaseName}`;
-        const megaUrl = await this.megaService.uploadFile(
-          seqName,
-          bufferToUpload,
-          megaEmail,
-          megaPassword,
-          folderName,
-        );
+        let megaUrl: string;
+        try {
+          megaUrl = await this.megaService.uploadFile(
+            seqName,
+            bufferToUpload,
+            megaEmail,
+            megaPassword,
+            folderName,
+          );
+        } catch {
+          // One automatic retry for transient MEGA socket hiccup on large packs
+          megaUrl = await this.megaService.uploadFile(
+            seqName,
+            bufferToUpload,
+            megaEmail,
+            megaPassword,
+            folderName,
+          );
+        }
 
         const created = await this.prisma.imageQueueItem.create({
           data: {
