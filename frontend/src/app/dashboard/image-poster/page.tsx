@@ -98,8 +98,11 @@ interface QueueItem {
 
 const GAP_PRESETS = [
   { label: '30 min', value: 30 },
+  { label: '45 min', value: 45 },
   { label: '1 hour', value: 60 },
+  { label: '1 hr 20 min (80m)', value: 80 },
   { label: '1.5 hours', value: 90 },
+  { label: '1 hr 40 min (100m)', value: 100 },
   { label: '2 hours', value: 120 },
   { label: '3 hours', value: 180 },
   { label: '4 hours', value: 240 },
@@ -881,7 +884,7 @@ export default function ImageAutoPostPage() {
                 <div className="rounded-xl bg-[#0d1117] border border-white/5 px-3.5 py-2.5">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
                     <CalendarClock className="w-3.5 h-3.5 text-blue-400" />
-                    Daily PKT Schedule Preview ({dailySlots.length}/{postsPerDay} slots fit before midnight)
+                    Daily PKT 24h Cycle Preview ({dailySlots.length}/{postsPerDay} slots fit in 24h window)
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {dailySlots.map((slot, i) => (

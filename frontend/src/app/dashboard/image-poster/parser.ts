@@ -291,15 +291,18 @@ export function computeDailySlots(
 
   const slots: string[] = [];
   for (let i = 0; i < count; i++) {
-    const totalMin = startMin + i * gap;
-    if (totalMin >= 24 * 60) {
+    const offsetMin = i * gap;
+    if (offsetMin >= 24 * 60) {
       break;
     }
+    const rawMin = startMin + offsetMin;
+    const isNextDay = rawMin >= 24 * 60;
+    const totalMin = rawMin % (24 * 60);
     const hh24 = Math.floor(totalMin / 60);
     const mm = totalMin % 60;
     const ampm = hh24 >= 12 ? 'PM' : 'AM';
     const hh12 = hh24 % 12 === 0 ? 12 : hh24 % 12;
-    slots.push(`${hh12}:${String(mm).padStart(2, '0')} ${ampm}`);
+    slots.push(`${hh12}:${String(mm).padStart(2, '0')} ${ampm}${isNextDay ? ' (+1d)' : ''}`);
   }
   return slots;
 }

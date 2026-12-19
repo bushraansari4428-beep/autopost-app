@@ -209,5 +209,51 @@ describe('ImagePoster Unit Verification', () => {
         if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
       }
     });
+
+    it('supports overnight USA prime-time schedule (17:00 PKT, 10 posts, 100m gap across midnight)', () => {
+      const service: any = new ImagePosterService({} as any, {} as any, {} as any, {} as any);
+
+      // 12:30 PM PKT (outside yesterday's 5 PM - 8 AM window) -> waits until 5:00 PM PKT today
+      const noonPkt = new Date('2026-12-19T12:30:00+05:00');
+      const firstRun = service.computeNextRunAt({
+        isActive: true,
+        postsPerDay: 10,
+        intervalMinutes: 100,
+        startTimePkt: '17:00',
+        postedToday: 0,
+        lastPostedDatePkt: null,
+        lastPostedAt: null,
+        now: noonPkt,
+      });
+      expect(firstRun.toISOString()).toBe(new Date('2026-12-19T17:00:00+05:00').toISOString());
+
+      // Post #5 at 11:40 PM PKT -> Post #6 must schedule at 1:20 AM PKT next day (not wait for 5 PM!)
+      const post5At = new Date('2026-12-19T23:40:00+05:00');
+      const post6Run = service.computeNextRunAt({
+        isActive: true,
+        postsPerDay: 10,
+        intervalMinutes: 100,
+        startTimePkt: '17:00',
+        postedToday: 5,
+        lastPostedDatePkt: '2026-12-19',
+        lastPostedAt: post5At,
+        now: new Date('2026-12-20T00:05:00+05:00'),
+      });
+      expect(post6Run.toISOString()).toBe(new Date('2026-12-20T01:20:00+05:00').toISOString());
+
+      // Post #10 at 8:00 AM PKT -> quota reached (10/10) -> waits for 5:00 PM PKT same evening
+      const post10At = new Date('2026-12-20T08:00:00+05:00');
+      const nextCycleRun = service.computeNextRunAt({
+        isActive: true,
+        postsPerDay: 10,
+        intervalMinutes: 100,
+        startTimePkt: '17:00',
+        postedToday: 10,
+        lastPostedDatePkt: '2026-12-19',
+        lastPostedAt: post10At,
+        now: post10At,
+      });
+      expect(nextCycleRun.toISOString()).toBe(new Date('2026-12-20T17:00:00+05:00').toISOString());
+    });
   });
 });

@@ -102,6 +102,27 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
     return new Date(`${pktDateStr}T${normalized}:00+05:00`);
   }
 
+  /**
+   * Anchors a 24h posting cycle at startTimePkt (supports overnight schedules like 5:00 PM -> 8:00 AM PKT).
+   */
+  private getCampaignCycle(startTimePkt: string, now = new Date()) {
+    const todayPkt = this.getPktDateStr(now);
+    const startToday = this.getPktStartDate(todayPkt, startTimePkt);
+    if (now.getTime() >= startToday.getTime()) {
+      return {
+        cycleKey: todayPkt,
+        cycleStart: startToday,
+        nextCycleStart: new Date(startToday.getTime() + 24 * 60 * 60 * 1000),
+      };
+    }
+    const prevCycleStart = new Date(startToday.getTime() - 24 * 60 * 60 * 1000);
+    return {
+      cycleKey: this.getPktDateStr(prevCycleStart),
+      cycleStart: prevCycleStart,
+      nextCycleStart: startToday,
+    };
+  }
+
   private computeNextRunAt(params: {
     isActive: boolean;
     postsPerDay: number;
@@ -114,26 +135,27 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
   }): Date | null {
     if (!params.isActive) return null;
     const now = params.now || new Date();
-    const todayPkt = this.getPktDateStr(now);
-    const postedToday = params.lastPostedDatePkt === todayPkt ? params.postedToday : 0;
-    const startToday = this.getPktStartDate(todayPkt, params.startTimePkt);
+    const { cycleKey, cycleStart, nextCycleStart } = this.getCampaignCycle(params.startTimePkt, now);
+    const postedInCycle = params.lastPostedDatePkt === cycleKey ? params.postedToday : 0;
 
-    if (postedToday >= params.postsPerDay) {
-      return new Date(startToday.getTime() + 24 * 60 * 60 * 1000);
+    if (postedInCycle >= params.postsPerDay) {
+      return nextCycleStart;
     }
 
-    if (postedToday === 0) {
-      return now.getTime() < startToday.getTime() ? startToday : now;
+    const gapMs = Math.max(5, params.intervalMinutes) * 60 * 1000;
+
+    if (postedInCycle > 0 && params.lastPostedAt) {
+      const nextByGap = new Date(params.lastPostedAt.getTime() + gapMs);
+      return nextByGap.getTime() < cycleStart.getTime() ? cycleStart : nextByGap;
     }
 
-    if (params.lastPostedAt) {
-      const nextByGap = new Date(
-        params.lastPostedAt.getTime() + Math.max(5, params.intervalMinutes) * 60 * 1000,
-      );
-      return nextByGap.getTime() < startToday.getTime() ? startToday : nextByGap;
+    // 0 posts in current cycle: if within this cycle's active slot span, run now; otherwise wait for nextCycleStart
+    const cycleWindowEnd = new Date(cycleStart.getTime() + Math.max(0, params.postsPerDay - 1) * gapMs);
+    if (now.getTime() <= cycleWindowEnd.getTime()) {
+      return now;
     }
 
-    return now.getTime() < startToday.getTime() ? startToday : now;
+    return nextCycleStart;
   }
 
   private async getAccessiblePages(user: any) {
@@ -269,10 +291,12 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
     let totalFailed = 0;
     let activeCampaigns = 0;
 
+    const now = new Date();
     const pageSummaries = pages.map((p) => {
       const c = campaignByPageId.get(p.id) || null;
       const counts = c ? countsMap.get(c.id) || { pending: 0, processing: 0, posted: 0, failed: 0 } : { pending: 0, processing: 0, posted: 0, failed: 0 };
-      const effectivePostedToday = c && c.lastPostedDatePkt === todayPkt ? c.postedToday : 0;
+      const cycleKey = c ? this.getCampaignCycle(c.startTimePkt, now).cycleKey : todayPkt;
+      const effectivePostedToday = c && c.lastPostedDatePkt === cycleKey ? c.postedToday : 0;
       const postsPerDay = c?.postsPerDay || 6;
       const estimatedDaysLeft =
         counts.pending > 0 && postsPerDay > 0 ? Math.ceil(counts.pending / postsPerDay) : 0;
@@ -318,7 +342,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
 
   async upsertCampaignSettings(facebookPageId: string, user: any, input: CampaignSettingsInput) {
     const campaign = await this.ensureCampaign(facebookPageId, user);
-    const todayPkt = this.getPktDateStr();
+    const now = new Date();
 
     const postsPerDay =
       input.postsPerDay !== undefined
@@ -343,15 +367,21 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
         ? (input.customHashtags || '').trim() || null
         : campaign.customHashtags;
 
-    const postedToday = campaign.lastPostedDatePkt === todayPkt ? campaign.postedToday : 0;
+    const { cycleKey } = this.getCampaignCycle(startTimePkt, now);
+    // Preserve same-calendar-day or same-cycle posted count when tweaking schedule mid-day
+    const postedToday =
+      campaign.lastPostedDatePkt === cycleKey || campaign.lastPostedDatePkt === this.getPktDateStr(now)
+        ? campaign.postedToday
+        : 0;
     const nextRunAt = this.computeNextRunAt({
       isActive,
       postsPerDay,
       intervalMinutes,
       startTimePkt,
       postedToday,
-      lastPostedDatePkt: todayPkt,
+      lastPostedDatePkt: cycleKey,
       lastPostedAt: campaign.lastPostedAt,
+      now,
     });
 
     return this.prisma.imageCampaign.update({
@@ -364,7 +394,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
         stripMetadata,
         customHashtags,
         postedToday,
-        lastPostedDatePkt: todayPkt,
+        lastPostedDatePkt: cycleKey,
         nextRunAt,
         lastError: isActive ? null : campaign.lastError,
       },
@@ -701,18 +731,6 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
 
     try {
       const now = new Date();
-      const todayPkt = this.getPktDateStr(now);
-
-      // Reset daily counter cleanly when PKT date rolls over
-      await this.prisma.imageCampaign.updateMany({
-        where: {
-          OR: [{ lastPostedDatePkt: { not: todayPkt } }, { lastPostedDatePkt: null }],
-        },
-        data: {
-          postedToday: 0,
-          lastPostedDatePkt: todayPkt,
-        },
-      });
 
       const dueCampaigns = await this.prisma.imageCampaign.findMany({
         where: {
@@ -725,22 +743,36 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
       for (const campaign of dueCampaigns) {
         if (campaign.facebookPage.status !== 'ACTIVE') continue;
 
-        if (campaign.postedToday >= campaign.postsPerDay) {
-          const tomorrowStart = new Date(
-            this.getPktStartDate(todayPkt, campaign.startTimePkt).getTime() + 24 * 60 * 60 * 1000,
-          );
+        const { cycleKey, cycleStart, nextCycleStart } = this.getCampaignCycle(
+          campaign.startTimePkt,
+          now,
+        );
+        let effectivePostedToday =
+          campaign.lastPostedDatePkt === cycleKey ? campaign.postedToday : 0;
+
+        if (campaign.lastPostedDatePkt !== cycleKey) {
           await this.prisma.imageCampaign.update({
             where: { id: campaign.id },
-            data: { nextRunAt: tomorrowStart },
+            data: { postedToday: 0, lastPostedDatePkt: cycleKey },
+          });
+        }
+
+        if (effectivePostedToday >= campaign.postsPerDay) {
+          await this.prisma.imageCampaign.update({
+            where: { id: campaign.id },
+            data: { nextRunAt: nextCycleStart },
           });
           continue;
         }
 
-        const startToday = this.getPktStartDate(todayPkt, campaign.startTimePkt);
-        if (campaign.postedToday === 0 && now.getTime() < startToday.getTime()) {
+        const gapMs = Math.max(5, campaign.intervalMinutes) * 60 * 1000;
+        const cycleWindowEnd = new Date(
+          cycleStart.getTime() + Math.max(0, campaign.postsPerDay - 1) * gapMs,
+        );
+        if (effectivePostedToday === 0 && now.getTime() > cycleWindowEnd.getTime()) {
           await this.prisma.imageCampaign.update({
             where: { id: campaign.id },
-            data: { nextRunAt: startToday },
+            data: { nextRunAt: nextCycleStart },
           });
           continue;
         }
@@ -824,7 +856,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
 
       const fbPostId = fbRes?.post_id || fbRes?.id || null;
       const now = new Date();
-      const todayPkt = this.getPktDateStr(now);
+      const { cycleKey } = this.getCampaignCycle(campaign.startTimePkt, now);
 
       // Immediately discard image binary from MEGA cloud so it can never clutter or repeat
       let discarded = false;
@@ -850,7 +882,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
-      const currentPostedToday = campaign.lastPostedDatePkt === todayPkt ? campaign.postedToday : 0;
+      const currentPostedToday = campaign.lastPostedDatePkt === cycleKey ? campaign.postedToday : 0;
       const newPostedToday = currentPostedToday + 1;
       const nextRunAt = this.computeNextRunAt({
         isActive: campaign.isActive,
@@ -858,7 +890,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
         intervalMinutes: campaign.intervalMinutes,
         startTimePkt: campaign.startTimePkt,
         postedToday: newPostedToday,
-        lastPostedDatePkt: todayPkt,
+        lastPostedDatePkt: cycleKey,
         lastPostedAt: now,
         now,
       });
@@ -867,7 +899,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
         where: { id: campaign.id },
         data: {
           postedToday: newPostedToday,
-          lastPostedDatePkt: todayPkt,
+          lastPostedDatePkt: cycleKey,
           lastPostedAt: now,
           nextRunAt,
           lastError: null,
