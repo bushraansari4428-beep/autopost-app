@@ -78,12 +78,16 @@ export class MappingsService {
         const totalUploads = await this.prisma.uploadHistory.count({
           where: { facebookPageId: createMappingDto.facebookPageId }
         });
+        const defaultScheduleTimes = new Set(['12:00', '00:00', '04:30, 19:00', '04:30,19:00']);
+        const hasCustomSchedule = Boolean(
+          existingPage.scheduledTime && !defaultScheduleTimes.has(existingPage.scheduledTime.trim()),
+        );
         hasVideos = (
           videoCount > 0 || 
           cloudVideos > 0 || 
           totalUploads > 0 || 
           !!existingPage.lastScheduledRun || 
-          (existingPage.scheduledTime && existingPage.scheduledTime !== '12:00' && existingPage.scheduledTime !== '00:00') ||
+          hasCustomSchedule ||
           !!existingPage.customHashtags
         );
       }
@@ -120,7 +124,13 @@ export class MappingsService {
         ]
       },
       include: {
-        source: true,
+        source: {
+          include: {
+            _count: {
+              select: { videos: true },
+            },
+          },
+        },
         facebookPage: true,
       }
     });

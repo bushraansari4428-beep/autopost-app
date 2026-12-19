@@ -228,6 +228,8 @@ export default function MappingsPage() {
         setSourceId('');
         setFacebookPageId('');
         fetchMappings();
+        fetchOptions();
+        addToast('Mapping created successfully!', 'success');
       } else {
         const data = await res.json().catch(() => null);
         setErrorMsg(data?.message || data?.error || 'Failed to create mapping. Please try again.');
@@ -248,7 +250,12 @@ export default function MappingsPage() {
           <p className="text-gray-400 mt-1">Configure which videos go to which Facebook Pages.</p>
         </div>
         <button 
-          onClick={() => setShowModal(true)}
+          onClick={() => {
+            setErrorMsg('');
+            fetchMappings();
+            fetchOptions();
+            setShowModal(true);
+          }}
           className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-semibold shadow-lg shadow-purple-500/25 transition-all transform hover:scale-105 active:scale-95"
         >
           + Create Mapping
@@ -498,7 +505,17 @@ export default function MappingsPage() {
                   <option value="" disabled>Select a page...</option>
                   {pages.map(p => {
                     const existingMap = mappings.find(m => m.facebookPageId === p.id);
-                    const isBusy = Boolean(existingMap);
+                    const defaultCloudTimes = new Set(['12:00', '00:00', '04:30, 19:00', '04:30,19:00']);
+                    const hasCustomSchedule = Boolean(
+                      existingMap?.scheduledTime && !defaultCloudTimes.has(existingMap.scheduledTime.trim()),
+                    );
+                    const isEmptyCloudPlaceholder =
+                      existingMap?.source?.platform === 'MEGA_CLOUD' &&
+                      (existingMap?.source?._count?.videos ?? 0) === 0 &&
+                      !existingMap?.lastScheduledRun &&
+                      !existingMap?.customHashtags &&
+                      !hasCustomSchedule;
+                    const isBusy = Boolean(existingMap) && !isEmptyCloudPlaceholder;
                     
                     let statusLabel = '— (Available)';
                     if (isBusy && existingMap) {
