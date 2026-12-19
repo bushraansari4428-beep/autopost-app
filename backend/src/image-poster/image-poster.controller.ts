@@ -27,6 +27,16 @@ export class ImagePosterController {
     return this.imagePosterService.getOverview(req.user);
   }
 
+  @Get('mega-storage')
+  getMegaStorage(@Request() req: any) {
+    return this.imagePosterService.getMegaStorageStatus(req.user);
+  }
+
+  @Post('mega-cleanup')
+  cleanupMegaStorage(@Request() req: any) {
+    return this.imagePosterService.cleanupMegaStorage(req.user);
+  }
+
   @Put('campaigns/:pageId')
   upsertCampaign(
     @Request() req: any,

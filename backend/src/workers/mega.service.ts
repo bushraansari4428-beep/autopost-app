@@ -104,6 +104,166 @@ export class MegaService {
     });
   }
 
+  private isVideoFilename(name?: string): boolean {
+    if (!name) return false;
+    return /\.(mp4|mov|mkv|avi|webm|m4v|flv|wmv)$/i.test(name);
+  }
+
+  private async scanMegaTree(storage: Storage) {
+    let imageQueueFolders = 0;
+    let imageQueueFiles = 0;
+    let imageQueueBytes = 0;
+    let videoFiles = 0;
+    let videoBytes = 0;
+    let trashItems = 0;
+    let trashBytes = 0;
+
+    const walk = (nodes: any[], inImageQueue: boolean, inTrash: boolean) => {
+      for (const node of nodes || []) {
+        const isImgFolder =
+          inImageQueue || Boolean(node.directory && String(node.name || '').startsWith('AutoPost_ImageQueue_'));
+
+        if (node.directory && isImgFolder && !inImageQueue) {
+          imageQueueFolders++;
+        }
+
+        if (node.directory) {
+          walk(node.children || [], isImgFolder, inTrash);
+        } else {
+          const size = Number(node.size || 0);
+          if (inTrash) {
+            trashItems++;
+            trashBytes += size;
+          } else if (isImgFolder) {
+            imageQueueFiles++;
+            imageQueueBytes += size;
+          } else if (this.isVideoFilename(node.name)) {
+            videoFiles++;
+            videoBytes += size;
+          }
+        }
+      }
+    };
+
+    walk(storage.root?.children || [], false, false);
+    walk(storage.trash?.children || [], false, true);
+
+    return {
+      imageQueueFolders,
+      imageQueueFiles,
+      imageQueueBytes,
+      videoFiles,
+      videoBytes,
+      trashItems,
+      trashBytes,
+    };
+  }
+
+  async getQuotaAndSummary(megaEmail?: string, megaPassword?: string) {
+    const storage = await this.getStorage(megaEmail, megaPassword);
+    try {
+      await storage.reload();
+    } catch {}
+    const info: any = await storage.getAccountInfo();
+    const tree = await this.scanMegaTree(storage);
+
+    const spaceTotalBytes = Number(info?.spaceTotal || 0);
+    const spaceUsedBytes = Number(info?.spaceUsed || 0);
+    const spaceFreeBytes = Math.max(0, spaceTotalBytes - spaceUsedBytes);
+
+    return {
+      email: storage.email || megaEmail || process.env.MEGA_EMAIL || null,
+      spaceTotalBytes,
+      spaceUsedBytes,
+      spaceFreeBytes,
+      ...tree,
+    };
+  }
+
+  async cleanupVideosAndTrash(megaEmail?: string, megaPassword?: string) {
+    const storage = await this.getStorage(megaEmail, megaPassword);
+    try {
+      await storage.reload();
+    } catch {}
+
+    const beforeInfo: any = await storage.getAccountInfo();
+    const beforeSummary = await this.scanMegaTree(storage);
+
+    let deletedTrashItems = 0;
+    let deletedVideoFiles = 0;
+    const errors: string[] = [];
+
+    // 1. Permanently empty MEGA Rubbish Bin (where old item.delete() piled up files)
+    const trashNodes = [...(storage.trash?.children || [])];
+    for (const node of trashNodes) {
+      try {
+        if (String(node.name || '').startsWith('AutoPost_ImageQueue_')) continue;
+        await (node as any).delete(true);
+        deletedTrashItems++;
+      } catch (e: any) {
+        errors.push(`trash(${node.name}): ${e?.message || 'delete failed'}`);
+      }
+    }
+
+    // 2. Permanently delete video files outside AutoPost_ImageQueue_* folders
+    const purgeFolderVideos = async (nodes: any[], parentName = '') => {
+      for (const node of [...(nodes || [])]) {
+        const name = String(node.name || '');
+        if (node.directory) {
+          if (name.startsWith('AutoPost_ImageQueue_')) {
+            // Strictly preserve all Image AutoPost queued packs
+            continue;
+          }
+          await purgeFolderVideos(node.children || [], name);
+          // Delete empty legacy video folders (AutoPost_Cloud*, AutoPost_Videos*)
+          if (
+            (name.startsWith('AutoPost_Cloud') || name.startsWith('AutoPost_Videos')) &&
+            (!node.children || node.children.length === 0)
+          ) {
+            try {
+              await (node as any).delete(true);
+            } catch {}
+          }
+        } else if (this.isVideoFilename(name)) {
+          try {
+            await (node as any).delete(true);
+            deletedVideoFiles++;
+          } catch (e: any) {
+            errors.push(`video(${parentName}/${name}): ${e?.message || 'delete failed'}`);
+          }
+        }
+      }
+    };
+
+    await purgeFolderVideos(storage.root?.children || [], 'root');
+
+    try {
+      await storage.reload();
+    } catch {}
+    const afterInfo: any = await storage.getAccountInfo();
+    const afterSummary = await this.scanMegaTree(storage);
+
+    const beforeUsed = Number(beforeInfo?.spaceUsed || 0);
+    const afterUsed = Number(afterInfo?.spaceUsed || 0);
+    const spaceTotalBytes = Number(afterInfo?.spaceTotal || beforeInfo?.spaceTotal || 0);
+
+    return {
+      deletedTrashItems,
+      deletedVideoFiles,
+      freedBytes: Math.max(0, beforeUsed - afterUsed),
+      beforeUsedBytes: beforeUsed,
+      afterUsedBytes: afterUsed,
+      spaceTotalBytes,
+      spaceFreeBytes: Math.max(0, spaceTotalBytes - afterUsed),
+      protectedImageQueueFiles: afterSummary.imageQueueFiles,
+      protectedImageQueueBytes: afterSummary.imageQueueBytes,
+      remainingVideoFiles: afterSummary.videoFiles,
+      remainingTrashItems: afterSummary.trashItems,
+      beforeSummary,
+      errors: errors.slice(0, 10),
+    };
+  }
+
   async deleteFile(megaUrl: string, megaEmail?: string, megaPassword?: string): Promise<boolean> {
     try {
       const storage = await this.getStorage(megaEmail, megaPassword);
@@ -114,8 +274,8 @@ export class MegaService {
           try {
             const link = await item.link(false);
             if (link === megaUrl) {
-              this.logger.log(`Deleting file from Mega.nz: ${item.name}`);
-              await item.delete();
+              this.logger.log(`Permanently deleting file from Mega.nz: ${item.name}`);
+              await item.delete(true);
               return true;
             }
           } catch (_) {}

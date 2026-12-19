@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { stripImageMetadata } from './image-metadata.util';
 import { ImagePosterService } from './image-poster.service';
+import { MegaService } from '../workers/mega.service';
 
 describe('ImagePoster Unit Verification', () => {
   describe('stripImageMetadata', () => {
@@ -254,6 +255,52 @@ describe('ImagePoster Unit Verification', () => {
         now: post10At,
       });
       expect(nextCycleRun.toISOString()).toBe(new Date('2026-12-20T17:00:00+05:00').toISOString());
+    });
+  });
+
+  describe('MegaService permanent delete & ImageQueue protection', () => {
+    it('permanently deletes Rubbish Bin + .mp4 files while preserving AutoPost_ImageQueue_*', async () => {
+      const mega = new MegaService();
+      const trashDelete = jest.fn().mockResolvedValue(true);
+      const vidDelete = jest.fn().mockResolvedValue(true);
+      const imgDelete = jest.fn().mockResolvedValue(true);
+
+      const mockStorage: any = {
+        email: 'test@mega.nz',
+        reload: jest.fn().mockResolvedValue(undefined),
+        getAccountInfo: jest
+          .fn()
+          .mockResolvedValueOnce({ spaceUsed: 15 * 1024 ** 3, spaceTotal: 20 * 1024 ** 3 })
+          .mockResolvedValueOnce({ spaceUsed: 600 * 1024 ** 2, spaceTotal: 20 * 1024 ** 3 }),
+        trash: {
+          children: [{ name: 'old_video.mp4', size: 5000000, directory: false, delete: trashDelete }],
+        },
+        root: {
+          children: [
+            {
+              name: 'AutoPost_ImageQueue_1284980354699529',
+              directory: true,
+              children: [{ name: '00001_img.png', size: 2000000, directory: false, delete: imgDelete }],
+            },
+            {
+              name: 'AutoPost_Cloud',
+              directory: true,
+              children: [{ name: 'legacy_clip.mp4', size: 10000000, directory: false, delete: vidDelete }],
+              delete: jest.fn(),
+            },
+          ],
+        },
+      };
+
+      jest.spyOn(mega, 'getStorage').mockResolvedValue(mockStorage);
+
+      const res = await mega.cleanupVideosAndTrash();
+      expect(trashDelete).toHaveBeenCalledWith(true);
+      expect(vidDelete).toHaveBeenCalledWith(true);
+      expect(imgDelete).not.toHaveBeenCalled();
+      expect(res.deletedTrashItems).toBe(1);
+      expect(res.deletedVideoFiles).toBe(1);
+      expect(res.protectedImageQueueFiles).toBe(1);
     });
   });
 });

@@ -13,6 +13,7 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
+  HardDrive,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -141,6 +142,21 @@ export default function ImageAutoPostPage() {
   const [editingCaption, setEditingCaption] = useState('');
   const [confirmClearModal, setConfirmClearModal] = useState(false);
 
+  // MEGA Storage Meter & Cleanup
+  const [megaStorage, setMegaStorage] = useState<{
+    spaceUsedBytes: number;
+    spaceTotalBytes: number;
+    spaceFreeBytes: number;
+    imageQueueFiles: number;
+    imageQueueBytes: number;
+    videoFiles: number;
+    videoBytes: number;
+    trashItems: number;
+    trashBytes: number;
+  } | null>(null);
+  const [cleaningMega, setCleaningMega] = useState(false);
+  const [confirmMegaCleanModal, setConfirmMegaCleanModal] = useState(false);
+
   // 1-Month Bulk Uploader Modal
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [rawImageFiles, setRawImageFiles] = useState<File[]>([]);
@@ -222,8 +238,41 @@ export default function ImageAutoPostPage() {
     }
   };
 
+  const fetchMegaStorage = async () => {
+    try {
+      const res = await fetch('/api/image-poster/mega-storage', { headers: authHeaders() });
+      if (res.ok) {
+        setMegaStorage(await res.json());
+      }
+    } catch {}
+  };
+
+  const handleCleanupMega = async () => {
+    setConfirmMegaCleanModal(false);
+    setCleaningMega(true);
+    try {
+      const res = await fetch('/api/image-poster/mega-cleanup', {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Cleanup failed');
+      const freedGb = (Number(data.freedBytes || 0) / 1024 ** 3).toFixed(2);
+      addToast(
+        `Freed ${freedGb} GB on MEGA (${data.deletedVideoFiles} video(s) + ${data.deletedTrashItems} trash item(s) removed). Image AutoPost files kept safe.`,
+        'success',
+      );
+      await fetchMegaStorage();
+    } catch (err: any) {
+      addToast(err.message || 'MEGA cleanup failed.', 'error');
+    } finally {
+      setCleaningMega(false);
+    }
+  };
+
   useEffect(() => {
     fetchOverview();
+    fetchMegaStorage();
     const timer = setInterval(() => fetchOverview(true), 25000);
     return () => clearInterval(timer);
   }, []);
@@ -580,6 +629,16 @@ export default function ImageAutoPostPage() {
         onClose={() => setConfirmClearModal(false)}
       />
 
+      <ConfirmModal
+        isOpen={confirmMegaCleanModal}
+        title="Free MEGA Video & Trash Space"
+        message="This permanently deletes all old Cloud Videos and empties MEGA Rubbish Bin. Your Image AutoPost queued images & captions remain 100% safe."
+        confirmText="Clean Video Space"
+        isDanger
+        onConfirm={handleCleanupMega}
+        onClose={() => setConfirmMegaCleanModal(false)}
+      />
+
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -631,6 +690,42 @@ export default function ImageAutoPostPage() {
           <p className="text-2xl font-bold text-indigo-400 mt-1">{stats.totalPosted}</p>
         </div>
       </div>
+
+      {/* MEGA Cloud Storage Strip */}
+      {megaStorage && (
+        <div className="rounded-2xl bg-[#111622] border border-white/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400 shrink-0">
+              <HardDrive className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <span className="font-semibold text-white">
+                  MEGA Storage: {(megaStorage.spaceUsedBytes / 1024 ** 3).toFixed(2)} GB /{' '}
+                  {(megaStorage.spaceTotalBytes / 1024 ** 3).toFixed(0)} GB used
+                </span>
+                <span className="text-emerald-400 font-semibold">
+                  {(megaStorage.spaceFreeBytes / 1024 ** 3).toFixed(2)} GB free
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Protected Image AutoPost: {megaStorage.imageQueueFiles} files (
+                {(megaStorage.imageQueueBytes / 1024 ** 2).toFixed(0)} MB) • Legacy videos:{' '}
+                {megaStorage.videoFiles} • Rubbish Bin: {megaStorage.trashItems} items
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={() => setConfirmMegaCleanModal(true)}
+            disabled={cleaningMega || (megaStorage.videoFiles === 0 && megaStorage.trashItems === 0)}
+            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5 shrink-0 transition"
+          >
+            {cleaningMega ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5 text-rose-400" />}
+            Free Video &amp; Trash Space
+          </button>
+        </div>
+      )}
 
       {pages.length === 0 ? (
         <div className="rounded-2xl bg-[#111622] border border-white/10 p-10 text-center">

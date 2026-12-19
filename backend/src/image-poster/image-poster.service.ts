@@ -55,6 +55,11 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
       setTimeout(() => {
         this.runScheduledTick().catch(() => {});
       }, 12000);
+      setTimeout(() => {
+        this.runOneTimeMegaVideoPurge().catch((err) =>
+          this.logger.error(`One-time MEGA purge error: ${err?.message || err}`),
+        );
+      }, 20000);
     }
   }
 
@@ -963,5 +968,85 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
         } catch {}
       }
     }
+  }
+
+  private async resolveUserMegaCredentials(user: any): Promise<{ megaEmail?: string; megaPassword?: string }> {
+    const dbUser = await this.prisma.user.findUnique({
+      where: { id: user.id },
+      select: { id: true, role: true, megaEmail: true, megaPassword: true },
+    });
+    if (!dbUser) {
+      throw new ForbiddenException('User not found.');
+    }
+    if (dbUser.megaEmail && dbUser.megaPassword) {
+      return { megaEmail: dbUser.megaEmail, megaPassword: dbUser.megaPassword };
+    }
+    if (dbUser.role === 'ADMIN') {
+      return {};
+    }
+    throw new ForbiddenException('No custom MEGA account configured for this user.');
+  }
+
+  async getMegaStorageStatus(user: any) {
+    const creds = await this.resolveUserMegaCredentials(user);
+    return this.megaService.getQuotaAndSummary(creds.megaEmail, creds.megaPassword);
+  }
+
+  async cleanupMegaStorage(user: any) {
+    const creds = await this.resolveUserMegaCredentials(user);
+    const res = await this.megaService.cleanupVideosAndTrash(creds.megaEmail, creds.megaPassword);
+
+    // Clear stale unposted Aug/legacy MEGA_CLOUD Video rows (zero UploadHistory) so SyncService won't retry dead URLs
+    const deletedDbVideos = await this.prisma.video.deleteMany({
+      where: {
+        url: { contains: 'mega.nz' },
+        uploads: { none: {} },
+        source: { platform: 'MEGA_CLOUD' },
+      },
+    });
+
+    await this.logsService.log(
+      'INFO',
+      `[MEGA Cleanup] Manual cleanup freed ${(res.freedBytes / 1024 ** 3).toFixed(2)} GB (deleted ${res.deletedVideoFiles} videos, ${res.deletedTrashItems} trash items; protected ${res.protectedImageQueueFiles} Image AutoPost files)`,
+      { freedBytes: res.freedBytes, deletedStaleDbVideos: deletedDbVideos.count },
+      user.id,
+    );
+
+    return {
+      ...res,
+      deletedStaleDbVideos: deletedDbVideos.count,
+    };
+  }
+
+  private async runOneTimeMegaVideoPurge() {
+    const markerPrefix = '[MEGA Cleanup] One-time bulk video purge';
+    const alreadyDone = await this.prisma.log.findFirst({
+      where: { message: { startsWith: markerPrefix } },
+      select: { id: true },
+    });
+    if (alreadyDone) return;
+
+    if (!process.env.MEGA_EMAIL || !process.env.MEGA_PASSWORD) return;
+
+    this.logger.log('Running one-time MEGA video & Rubbish Bin purge (preserving AutoPost_ImageQueue_*)...');
+    const res = await this.megaService.cleanupVideosAndTrash();
+
+    const deletedDbVideos = await this.prisma.video.deleteMany({
+      where: {
+        url: { contains: 'mega.nz' },
+        uploads: { none: {} },
+        source: { platform: 'MEGA_CLOUD' },
+      },
+    });
+
+    const freedGb = (res.freedBytes / 1024 ** 3).toFixed(2);
+    const freeGb = (res.spaceFreeBytes / 1024 ** 3).toFixed(2);
+    const totalGb = (res.spaceTotalBytes / 1024 ** 3).toFixed(2);
+
+    await this.logsService.log(
+      'INFO',
+      `${markerPrefix} completed: deleted ${res.deletedVideoFiles} video(s) + ${res.deletedTrashItems} trash item(s), freed ${freedGb} GB (Free: ${freeGb} GB / ${totalGb} GB, Protected ImageQueue files: ${res.protectedImageQueueFiles}, Cleaned stale DB rows: ${deletedDbVideos.count})`,
+      res,
+    );
   }
 }
