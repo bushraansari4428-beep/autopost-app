@@ -1026,27 +1026,40 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
     });
     if (alreadyDone) return;
 
-    if (!process.env.MEGA_EMAIL || !process.env.MEGA_PASSWORD) return;
+    if (!process.env.MEGA_EMAIL || !process.env.MEGA_PASSWORD) {
+      await this.logsService.log(
+        'WARN',
+        '[MEGA Cleanup] Skipped startup purge: MEGA_EMAIL/MEGA_PASSWORD env vars not set on this process.',
+      );
+      return;
+    }
 
-    this.logger.log('Running one-time MEGA video & Rubbish Bin purge (preserving AutoPost_ImageQueue_*)...');
-    const res = await this.megaService.cleanupVideosAndTrash();
+    try {
+      this.logger.log('Running one-time MEGA video & Rubbish Bin purge (preserving AutoPost_ImageQueue_*)...');
+      const res = await this.megaService.cleanupVideosAndTrash();
 
-    const deletedDbVideos = await this.prisma.video.deleteMany({
-      where: {
-        url: { contains: 'mega.nz' },
-        uploads: { none: {} },
-        source: { platform: 'MEGA_CLOUD' },
-      },
-    });
+      const deletedDbVideos = await this.prisma.video.deleteMany({
+        where: {
+          url: { contains: 'mega.nz' },
+          uploads: { none: {} },
+          source: { platform: 'MEGA_CLOUD' },
+        },
+      });
 
-    const freedGb = (res.freedBytes / 1024 ** 3).toFixed(2);
-    const freeGb = (res.spaceFreeBytes / 1024 ** 3).toFixed(2);
-    const totalGb = (res.spaceTotalBytes / 1024 ** 3).toFixed(2);
+      const freedGb = (res.freedBytes / 1024 ** 3).toFixed(2);
+      const freeGb = (res.spaceFreeBytes / 1024 ** 3).toFixed(2);
+      const totalGb = (res.spaceTotalBytes / 1024 ** 3).toFixed(2);
 
-    await this.logsService.log(
-      'INFO',
-      `${markerPrefix} completed: deleted ${res.deletedVideoFiles} video(s) + ${res.deletedTrashItems} trash item(s), freed ${freedGb} GB (Free: ${freeGb} GB / ${totalGb} GB, Protected ImageQueue files: ${res.protectedImageQueueFiles}, Cleaned stale DB rows: ${deletedDbVideos.count})`,
-      res,
-    );
+      await this.logsService.log(
+        'INFO',
+        `${markerPrefix} completed: deleted ${res.deletedVideoFiles} video(s) + ${res.deletedTrashItems} trash item(s), freed ${freedGb} GB (Free: ${freeGb} GB / ${totalGb} GB, Protected ImageQueue files: ${res.protectedImageQueueFiles}, Cleaned stale DB rows: ${deletedDbVideos.count})`,
+        res,
+      );
+    } catch (err: any) {
+      await this.logsService.log(
+        'ERROR',
+        `[MEGA Cleanup] One-time purge failed: ${err?.message || err}`,
+      );
+    }
   }
 }

@@ -193,20 +193,36 @@ export class MegaService {
     let deletedVideoFiles = 0;
     const errors: string[] = [];
 
-    // 1. Permanently empty MEGA Rubbish Bin (where old item.delete() piled up files)
-    const trashNodes = [...(storage.trash?.children || [])];
-    for (const node of trashNodes) {
-      try {
-        if (String(node.name || '').startsWith('AutoPost_ImageQueue_')) continue;
-        await (node as any).delete(true);
-        deletedTrashItems++;
-      } catch (e: any) {
-        errors.push(`trash(${node.name}): ${e?.message || 'delete failed'}`);
+    const deleteInBatches = async (nodes: any[], labelFn: (n: any) => string, onSuccess: () => void) => {
+      const CHUNK = 10;
+      for (let i = 0; i < nodes.length; i += CHUNK) {
+        const slice = nodes.slice(i, i + CHUNK);
+        await Promise.all(
+          slice.map(async (node) => {
+            try {
+              await (node as any).delete(true);
+              onSuccess();
+            } catch (e: any) {
+              errors.push(`${labelFn(node)}: ${e?.message || 'delete failed'}`);
+            }
+          }),
+        );
       }
-    }
+    };
+
+    // 1. Permanently empty MEGA Rubbish Bin (where old item.delete() piled up files)
+    const trashNodes = [...(storage.trash?.children || [])].filter(
+      (n) => !String(n.name || '').startsWith('AutoPost_ImageQueue_'),
+    );
+    await deleteInBatches(trashNodes, (n) => `trash(${n.name})`, () => {
+      deletedTrashItems++;
+    });
 
     // 2. Permanently delete video files outside AutoPost_ImageQueue_* folders
-    const purgeFolderVideos = async (nodes: any[], parentName = '') => {
+    const videoNodesToDelete: Array<{ node: any; parentName: string }> = [];
+    const foldersToPrune: any[] = [];
+
+    const collectFolderVideos = (nodes: any[], parentName = '') => {
       for (const node of [...(nodes || [])]) {
         const name = String(node.name || '');
         if (node.directory) {
@@ -214,28 +230,35 @@ export class MegaService {
             // Strictly preserve all Image AutoPost queued packs
             continue;
           }
-          await purgeFolderVideos(node.children || [], name);
-          // Delete empty legacy video folders (AutoPost_Cloud*, AutoPost_Videos*)
-          if (
-            (name.startsWith('AutoPost_Cloud') || name.startsWith('AutoPost_Videos')) &&
-            (!node.children || node.children.length === 0)
-          ) {
-            try {
-              await (node as any).delete(true);
-            } catch {}
+          collectFolderVideos(node.children || [], name);
+          const hasNonVideo = (node.children || []).some(
+            (c: any) => c.directory || !this.isVideoFilename(String(c.name || '')),
+          );
+          if (!hasNonVideo && (name.startsWith('AutoPost_Cloud') || name.startsWith('AutoPost_Videos'))) {
+            foldersToPrune.push(node);
           }
         } else if (this.isVideoFilename(name)) {
-          try {
-            await (node as any).delete(true);
-            deletedVideoFiles++;
-          } catch (e: any) {
-            errors.push(`video(${parentName}/${name}): ${e?.message || 'delete failed'}`);
-          }
+          videoNodesToDelete.push({ node, parentName });
         }
       }
     };
 
-    await purgeFolderVideos(storage.root?.children || [], 'root');
+    collectFolderVideos(storage.root?.children || [], 'root');
+
+    await deleteInBatches(
+      videoNodesToDelete.map((x) => x.node),
+      (n) => `video(${n.name})`,
+      () => {
+        deletedVideoFiles++;
+      },
+    );
+
+    // Prune now-empty legacy video folders
+    for (const folder of foldersToPrune) {
+      try {
+        await (folder as any).delete(true);
+      } catch {}
+    }
 
     try {
       await storage.reload();
