@@ -40,6 +40,16 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
   onModuleInit() {
     if (process.env.GITHUB_ACTIONS !== 'true' && process.env.IS_WORKER !== 'true') {
       this.logger.log('X-to-FB 24/7 Monitor initialized (15s scheduler tick)');
+      // Clear any historical stale-route foreign-key error banners stuck on accounts
+      this.prisma.twitterAccount
+        .updateMany({
+          where: {
+            status: 'error',
+            errorMessage: { contains: 'TwitterPostHistory_routeId_fkey' },
+          },
+          data: { status: 'pending', errorMessage: null },
+        })
+        .catch(() => {});
       this.pollTimer = setInterval(() => {
         this.tickAllUsers().catch((err) =>
           this.logger.error(`X-to-FB scheduler error: ${err?.message || err}`),
@@ -446,6 +456,20 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
     });
     if (!route) throw new NotFoundException('Route not found.');
     await this.prisma.twitterPageRoute.delete({ where: { id: route.id } });
+
+    const remainingActive = await this.prisma.twitterPageRoute.count({
+      where: { twitterAccountId: route.twitterAccountId, isActive: true },
+    });
+    if (remainingActive === 0) {
+      await this.prisma.twitterAccount.updateMany({
+        where: {
+          id: route.twitterAccountId,
+          status: 'error',
+          errorMessage: { contains: 'TwitterPostHistory_routeId_fkey' },
+        },
+        data: { status: 'pending', errorMessage: null },
+      });
+    }
     return { deleted: true };
   }
 
@@ -643,10 +667,31 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
         const latestCfg = await this.prisma.twitterConfig.findUnique({ where: { id: cfg.id } });
         if (!latestCfg?.engineRunning || !latestCfg.cookieHeader) break;
 
-        const account = activeAccounts[i];
+        const seedAccount = activeAccounts[i];
+        // Re-fetch account & active routes right before processing so routes deleted during sleep gaps are never used
+        const account = await this.prisma.twitterAccount.findUnique({
+          where: { id: seedAccount.id },
+          include: {
+            routes: {
+              where: { isActive: true },
+              include: { facebookPage: true },
+            },
+          },
+        });
+        if (!account || !account.isActive) continue;
+
         const activeRoutes = account.routes.filter(
-          (r) => r.isActive && r.facebookPage.status === 'ACTIVE',
+          (r) => r.isActive && r.facebookPage?.status === 'ACTIVE',
         );
+        if (activeRoutes.length === 0) {
+          if (account.status === 'error' && account.errorMessage?.includes('TwitterPostHistory_routeId_fkey')) {
+            await this.prisma.twitterAccount.update({
+              where: { id: account.id },
+              data: { status: 'pending', errorMessage: null },
+            });
+          }
+          continue;
+        }
         rt.currentAccount = account.username;
 
         try {
@@ -722,6 +767,47 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Persist history rows while guarding against routes deleted concurrently (FK P2003).
+   */
+  private async safeCreateHistoryMany(rows: any[]): Promise<number> {
+    if (!rows || rows.length === 0) return 0;
+    const routeIds = Array.from(new Set(rows.map((r) => r.routeId).filter(Boolean)));
+    const existingRoutes = await this.prisma.twitterPageRoute.findMany({
+      where: { id: { in: routeIds } },
+      select: { id: true },
+    });
+    const validIds = new Set(existingRoutes.map((r) => r.id));
+    const filtered = rows.filter((r) => validIds.has(r.routeId));
+    if (filtered.length === 0) return 0;
+
+    try {
+      const result = await this.prisma.twitterPostHistory.createMany({
+        data: filtered,
+        skipDuplicates: true,
+      });
+      return result.count;
+    } catch (err: any) {
+      if (err?.code === 'P2003') {
+        this.logger.warn('Skipped twitterPostHistory.createMany for concurrently deleted route.');
+        return 0;
+      }
+      throw err;
+    }
+  }
+
+  private async safeCreateHistory(data: any): Promise<void> {
+    try {
+      await this.prisma.twitterPostHistory.create({ data });
+    } catch (err: any) {
+      if (err?.code === 'P2003' || err?.code === 'P2002') {
+        this.logger.warn(`Skipped twitterPostHistory.create (${err.code}) for route ${data?.routeId}`);
+        return;
+      }
+      throw err;
+    }
+  }
+
   private async processAccount(account: any, activeRoutes: any[], cfg: any) {
     const { tweets, xUserId } = await this.xScraper.fetchAccountTweets({
       username: account.username,
@@ -737,14 +823,28 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    const unseededRoutes = activeRoutes.filter((r) => !r.isSeeded);
-    const seededRoutes = activeRoutes.filter((r) => r.isSeeded);
+    // Re-verify routes still exist & remain active after the network scrape
+    const liveRoutes = await this.prisma.twitterPageRoute.findMany({
+      where: {
+        id: { in: activeRoutes.map((r) => r.id) },
+        isActive: true,
+        facebookPage: { status: 'ACTIVE' },
+      },
+      include: { facebookPage: true },
+    });
+
+    if (liveRoutes.length === 0) {
+      return { seeded: 0, newTweets: 0, posted: 0, skipped: 0, failed: 0 };
+    }
+
+    const unseededRoutes = liveRoutes.filter((r) => !r.isSeeded);
+    const seededRoutes = liveRoutes.filter((r) => r.isSeeded);
 
     let totalSeeded = 0;
     for (const route of unseededRoutes) {
       if (tweets.length > 0) {
-        const result = await this.prisma.twitterPostHistory.createMany({
-          data: tweets.map((t) => ({
+        totalSeeded += await this.safeCreateHistoryMany(
+          tweets.map((t) => ({
             routeId: route.id,
             facebookPageId: route.facebookPageId,
             twitterUsername: account.username,
@@ -757,11 +857,9 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
             status: 'seeded',
             errorMessage: 'Initial baseline seed',
           })),
-          skipDuplicates: true,
-        });
-        totalSeeded += result.count;
+        );
       }
-      await this.prisma.twitterPageRoute.update({
+      await this.prisma.twitterPageRoute.updateMany({
         where: { id: route.id },
         data: { isSeeded: true },
       });
@@ -848,8 +946,8 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (filterReason) {
-      await this.prisma.twitterPostHistory.createMany({
-        data: targetRoutes.map((r) => ({
+      await this.safeCreateHistoryMany(
+        targetRoutes.map((r) => ({
           routeId: r.id,
           facebookPageId: r.facebookPageId,
           twitterUsername: username,
@@ -861,8 +959,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
           status: 'skipped_filtered',
           errorMessage: filterReason,
         })),
-        skipDuplicates: true,
-      });
+      );
       return { posted: 0, skipped: targetRoutes.length, failed: 0 };
     }
 
@@ -878,8 +975,8 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
           ? 'Unsupported media (0 downloadable MP4/photo)'
           : 'Video/GIF skipped (Videos OFF)'
         : 'Text only (0 media)';
-      await this.prisma.twitterPostHistory.createMany({
-        data: targetRoutes.map((r) => ({
+      await this.safeCreateHistoryMany(
+        targetRoutes.map((r) => ({
           routeId: r.id,
           facebookPageId: r.facebookPageId,
           twitterUsername: username,
@@ -892,8 +989,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
           status: 'skipped_no_image',
           errorMessage: reason,
         })),
-        skipDuplicates: true,
-      });
+      );
       return { posted: 0, skipped: targetRoutes.length, failed: 0 };
     }
 
@@ -904,8 +1000,8 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       try {
         videoBuffer = await this.xScraper.downloadAndStripVideo(primaryVideoUrl, stripVideoMetadata);
       } catch (dlErr: any) {
-        await this.prisma.twitterPostHistory.createMany({
-          data: targetRoutes.map((r) => ({
+        await this.safeCreateHistoryMany(
+          targetRoutes.map((r) => ({
             routeId: r.id,
             facebookPageId: r.facebookPageId,
             twitterUsername: username,
@@ -918,16 +1014,15 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
             status: 'failed',
             errorMessage: dlErr?.message || 'Video download/strip failed',
           })),
-          skipDuplicates: true,
-        });
+        );
         return { posted: 0, skipped: 0, failed: targetRoutes.length };
       }
     } else if (hasUsableImages) {
       try {
         images = await this.xScraper.downloadTweetImages(tweet.imageUrls);
       } catch (dlErr: any) {
-        await this.prisma.twitterPostHistory.createMany({
-          data: targetRoutes.map((r) => ({
+        await this.safeCreateHistoryMany(
+          targetRoutes.map((r) => ({
             routeId: r.id,
             facebookPageId: r.facebookPageId,
             twitterUsername: username,
@@ -940,8 +1035,7 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
             status: 'failed',
             errorMessage: dlErr?.message || 'Image download failed',
           })),
-          skipDuplicates: true,
-        });
+        );
         return { posted: 0, skipped: 0, failed: targetRoutes.length };
       }
     }
@@ -950,6 +1044,13 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
     let failed = 0;
 
     for (const route of targetRoutes) {
+      // Ensure route still exists before posting to Facebook
+      const routeStillExists = await this.prisma.twitterPageRoute.findUnique({
+        where: { id: route.id },
+        select: { id: true, isActive: true },
+      });
+      if (!routeStillExists || !routeStillExists.isActive) continue;
+
       const page = route.facebookPage;
       const finalCaption = this.buildFinalCaption(
         tweet.cleanedText,
@@ -958,20 +1059,18 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
       );
 
       if (!videoBuffer && images.length === 0 && !finalCaption) {
-        await this.prisma.twitterPostHistory.create({
-          data: {
-            routeId: route.id,
-            facebookPageId: route.facebookPageId,
-            twitterUsername: username,
-            fbPageName: page.name,
-            tweetId: tweet.tweetId,
-            caption: '',
-            imageCount: 0,
-            imageUrls: [],
-            videoUrl: null,
-            status: 'skipped_no_image',
-            errorMessage: 'Empty tweet',
-          },
+        await this.safeCreateHistory({
+          routeId: route.id,
+          facebookPageId: route.facebookPageId,
+          twitterUsername: username,
+          fbPageName: page.name,
+          tweetId: tweet.tweetId,
+          caption: '',
+          imageCount: 0,
+          imageUrls: [],
+          videoUrl: null,
+          status: 'skipped_no_image',
+          errorMessage: 'Empty tweet',
         });
         continue;
       }
@@ -1003,37 +1102,33 @@ export class TwitterService implements OnModuleInit, OnModuleDestroy {
           fbPostId = res.id;
         }
 
-        await this.prisma.twitterPostHistory.create({
-          data: {
-            routeId: route.id,
-            facebookPageId: route.facebookPageId,
-            twitterUsername: username,
-            fbPageName: page.name,
-            tweetId: tweet.tweetId,
-            caption: finalCaption,
-            imageCount: images.length,
-            imageUrls: tweet.imageUrls,
-            videoUrl: primaryVideoUrl,
-            status: 'posted',
-            fbPostId,
-          },
+        await this.safeCreateHistory({
+          routeId: route.id,
+          facebookPageId: route.facebookPageId,
+          twitterUsername: username,
+          fbPageName: page.name,
+          tweetId: tweet.tweetId,
+          caption: finalCaption,
+          imageCount: images.length,
+          imageUrls: tweet.imageUrls,
+          videoUrl: primaryVideoUrl,
+          status: 'posted',
+          fbPostId,
         });
         posted++;
       } catch (pubErr: any) {
-        await this.prisma.twitterPostHistory.create({
-          data: {
-            routeId: route.id,
-            facebookPageId: route.facebookPageId,
-            twitterUsername: username,
-            fbPageName: page.name,
-            tweetId: tweet.tweetId,
-            caption: finalCaption,
-            imageCount: images.length,
-            imageUrls: tweet.imageUrls,
-            videoUrl: primaryVideoUrl,
-            status: 'failed',
-            errorMessage: pubErr?.message || String(pubErr),
-          },
+        await this.safeCreateHistory({
+          routeId: route.id,
+          facebookPageId: route.facebookPageId,
+          twitterUsername: username,
+          fbPageName: page.name,
+          tweetId: tweet.tweetId,
+          caption: finalCaption,
+          imageCount: images.length,
+          imageUrls: tweet.imageUrls,
+          videoUrl: primaryVideoUrl,
+          status: 'failed',
+          errorMessage: pubErr?.message || String(pubErr),
         });
         failed++;
       }

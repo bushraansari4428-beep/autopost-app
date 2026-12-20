@@ -51,10 +51,23 @@ const USER_AGENT =
 const TRAILING_TCO_RE = /(?:\s*https?:\/\/t\.co\/[A-Za-z0-9]+)+\s*$/;
 const ANY_TCO_RE = /https?:\/\/t\.co\/[A-Za-z0-9]+/g;
 
+export interface GraphqlOperationSpec {
+  queryId: string;
+  operationName: string;
+  mode: 'x-web' | 'legacy';
+  providedVarNames: string[];
+}
+
+export interface ResolvedQueryIds {
+  userByScreenName: GraphqlOperationSpec;
+  userTimeline: GraphqlOperationSpec;
+  fetchedAt: number;
+}
+
 @Injectable()
 export class XScraperService {
   private readonly logger = new Logger(XScraperService.name);
-  private cachedQueryIds: { userByScreenName: string; userTweets: string; fetchedAt: number } | null = null;
+  private cachedQueryIds: ResolvedQueryIds | null = null;
 
   normalizeXInput(rawInput: string): { username: string; profileUrl: string } {
     const text = (rawInput || '').trim();
@@ -170,55 +183,204 @@ export class XScraperService {
       .trim();
   }
 
-  private async resolveGraphqlQueryIds(cookieHeader: string, forceRefresh = false): Promise<{ userByScreenName: string; userTweets: string }> {
-    const sixHoursMs = 6 * 60 * 60 * 1000;
-    if (!forceRefresh && this.cachedQueryIds && Date.now() - this.cachedQueryIds.fetchedAt < sixHoursMs) {
-      return {
-        userByScreenName: this.cachedQueryIds.userByScreenName,
-        userTweets: this.cachedQueryIds.userTweets,
-      };
+  /**
+   * Extract a Relay GraphQL operation (`queryId` + `providedVariables` keys) from an x-web JS chunk.
+   */
+  private extractRelayOperation(jsText: string, operationName: string): GraphqlOperationSpec | null {
+    const escaped = operationName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(
+      `params:\\{id:[\`"']([^\`"']+)[\`"'],metadata:\\{[^}]*\\},name:[\`"']${escaped}[\`"'],operationKind:[\`"']query[\`"']`,
+    );
+    const match = jsText.match(re);
+    if (!match?.[1]) return null;
+
+    const providedVarNames: string[] = [];
+    const afterIdx = (match.index ?? 0) + match[0].length;
+    const tail = jsText.slice(afterIdx, afterIdx + 4000);
+    const provStart = tail.match(/providedVariables:\s*\{/);
+    if (provStart && provStart.index !== undefined) {
+      const braceStart = provStart.index + provStart[0].length;
+      const closeIdx = tail.indexOf('}', braceStart);
+      if (closeIdx !== -1) {
+        const block = tail.slice(braceStart, closeIdx);
+        for (const keyMatch of block.matchAll(/([A-Za-z0-9_]+)\s*:/g)) {
+          if (keyMatch[1] && !providedVarNames.includes(keyMatch[1])) {
+            providedVarNames.push(keyMatch[1]);
+          }
+        }
+      }
     }
-
-    const htmlRes = await axios.get<string>('https://x.com/explore', {
-      headers: {
-        'user-agent': USER_AGENT,
-        ...(cookieHeader ? { cookie: cookieHeader } : {}),
-      },
-      timeout: 20000,
-      validateStatus: () => true,
-    });
-
-    if (htmlRes.status >= 400 || typeof htmlRes.data !== 'string') {
-      throw new Error(`Failed to load X web bundle (HTTP ${htmlRes.status})`);
-    }
-
-    const mainJsMatches = htmlRes.data.match(/https:\/\/abs\.twimg\.com\/[^"'\s<>]*\/main\.[^"'\s<>]+\.js/g);
-    if (!mainJsMatches || mainJsMatches.length === 0) {
-      throw new Error('Could not locate X main.js bundle for GraphQL query IDs.');
-    }
-
-    const jsRes = await axios.get<string>(mainJsMatches[0], {
-      headers: { 'user-agent': USER_AGENT },
-      timeout: 20000,
-    });
-
-    const userMatch = jsRes.data.match(/queryId:"([^"]+)",operationName:"UserByScreenName"/);
-    const tweetsMatch = jsRes.data.match(/queryId:"([^"]+)",operationName:"UserTweets"/);
-
-    if (!userMatch?.[1] || !tweetsMatch?.[1]) {
-      throw new Error('Could not extract UserByScreenName / UserTweets GraphQL query IDs.');
-    }
-
-    this.cachedQueryIds = {
-      userByScreenName: userMatch[1],
-      userTweets: tweetsMatch[1],
-      fetchedAt: Date.now(),
-    };
 
     return {
-      userByScreenName: this.cachedQueryIds.userByScreenName,
-      userTweets: this.cachedQueryIds.userTweets,
+      queryId: match[1],
+      operationName,
+      mode: 'x-web',
+      providedVarNames,
     };
+  }
+
+  /**
+   * Discover live GraphQL query IDs from an X profile HTML page (supports both new Vite/Relay x-web and legacy main.js).
+   */
+  private async discoverQueryIdsFromHtml(html: string): Promise<{
+    userByScreenName: GraphqlOperationSpec | null;
+    userTimeline: GraphqlOperationSpec | null;
+  }> {
+    let userByScreenName: GraphqlOperationSpec | null = null;
+    let userTimeline: GraphqlOperationSpec | null = null;
+
+    // 1. New Vite/Relay x-web bundles (https://abs.twimg.com/x-web/...)
+    const xWebUrls = Array.from(
+      new Set(html.match(/https:\/\/abs\.twimg\.com\/x-web\/[^"'\s<>]+\.js/g) || []),
+    );
+
+    if (xWebUrls.length > 0) {
+      const entryUrl = xWebUrls.find((u) => /entry-client-[^/]+\.js/.test(u)) || xWebUrls[0];
+      const xWebBase = entryUrl.replace(/\/[^/]+$/, '/');
+
+      const candidateUrls = new Set<string>();
+      for (const u of xWebUrls) {
+        if (!u.includes('vendor') && !u.includes('entry-client-')) {
+          candidateUrls.add(u);
+        }
+      }
+
+      try {
+        const entryRes = await axios.get<string>(entryUrl, {
+          headers: { 'user-agent': USER_AGENT },
+          timeout: 20000,
+        });
+        if (typeof entryRes.data === 'string') {
+          const startupImports = entryRes.data.match(/assets\/startup[^"'\s`]+\.js/g) || [];
+          for (const rel of startupImports) {
+            if (!rel.includes('vendor')) {
+              candidateUrls.add(`${xWebBase}${rel}`);
+            }
+          }
+        }
+      } catch (err: any) {
+        this.logger.warn(`Failed to fetch X entry-client bundle (${entryUrl}): ${err?.message || err}`);
+      }
+
+      const chunks = Array.from(candidateUrls);
+      const batchSize = 12;
+      for (let i = 0; i < chunks.length && (!userByScreenName || !userTimeline); i += batchSize) {
+        const batch = chunks.slice(i, i + batchSize);
+        await Promise.all(
+          batch.map(async (chunkUrl) => {
+            if (userByScreenName && userTimeline) return;
+            try {
+              const res = await axios.get<string>(chunkUrl, {
+                headers: { 'user-agent': USER_AGENT },
+                timeout: 15000,
+              });
+              if (typeof res.data !== 'string') return;
+              if (!userByScreenName) {
+                userByScreenName = this.extractRelayOperation(res.data, 'UserByScreenName');
+              }
+              if (!userTimeline) {
+                userTimeline =
+                  this.extractRelayOperation(res.data, 'UserOriginalsTimeline') ||
+                  this.extractRelayOperation(res.data, 'UserTweets');
+              }
+            } catch {
+              // Ignore transient individual chunk fetch failure
+            }
+          }),
+        );
+      }
+    }
+
+    // 2. Legacy responsive-web main.<hash>.js fallback
+    if (!userByScreenName || !userTimeline) {
+      const mainJsMatches = html.match(/https:\/\/abs\.twimg\.com\/[^"'\s<>]*\/main\.[^"'\s<>]+\.js/g);
+      if (mainJsMatches && mainJsMatches.length > 0) {
+        try {
+          const jsRes = await axios.get<string>(mainJsMatches[0], {
+            headers: { 'user-agent': USER_AGENT },
+            timeout: 20000,
+          });
+          const js = typeof jsRes.data === 'string' ? jsRes.data : '';
+          const userMatch = js.match(/queryId:"([^"]+)",operationName:"UserByScreenName"/);
+          const tweetsMatch = js.match(/queryId:"([^"]+)",operationName:"UserTweets"/);
+          if (!userByScreenName && userMatch?.[1]) {
+            userByScreenName = {
+              queryId: userMatch[1],
+              operationName: 'UserByScreenName',
+              mode: 'legacy',
+              providedVarNames: [],
+            };
+          }
+          if (!userTimeline && tweetsMatch?.[1]) {
+            userTimeline = {
+              queryId: tweetsMatch[1],
+              operationName: 'UserTweets',
+              mode: 'legacy',
+              providedVarNames: [],
+            };
+          }
+        } catch (err: any) {
+          this.logger.warn(`Failed to fetch legacy main.js bundle: ${err?.message || err}`);
+        }
+      }
+    }
+
+    return { userByScreenName, userTimeline };
+  }
+
+  private async resolveGraphqlQueryIds(cookieHeader: string, forceRefresh = false): Promise<ResolvedQueryIds> {
+    const sixHoursMs = 6 * 60 * 60 * 1000;
+    if (!forceRefresh && this.cachedQueryIds && Date.now() - this.cachedQueryIds.fetchedAt < sixHoursMs) {
+      return this.cachedQueryIds;
+    }
+
+    // Profile pages preload both entry-client (startup -> UserByScreenName) and UserOriginalsTimeline chunks.
+    // Try authenticated HTML first if cookies exist, then fall back to guest HTML so stale cookies never block discovery.
+    const attempts: Array<{ cookies: string; label: string }> = cookieHeader
+      ? [
+          { cookies: cookieHeader, label: 'authenticated' },
+          { cookies: '', label: 'guest' },
+        ]
+      : [{ cookies: '', label: 'guest' }];
+
+    let lastStatus = 0;
+    let lastHtmlSnippet = '';
+
+    for (const attempt of attempts) {
+      const htmlRes = await axios.get<string>('https://x.com/elonmusk', {
+        headers: {
+          'user-agent': USER_AGENT,
+          accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          ...(attempt.cookies ? { cookie: attempt.cookies } : {}),
+        },
+        timeout: 20000,
+        validateStatus: () => true,
+      });
+
+      lastStatus = htmlRes.status;
+      if (htmlRes.status >= 400 || typeof htmlRes.data !== 'string') {
+        continue;
+      }
+      lastHtmlSnippet = htmlRes.data.slice(0, 500);
+
+      const { userByScreenName, userTimeline } = await this.discoverQueryIdsFromHtml(htmlRes.data);
+      if (userByScreenName && userTimeline) {
+        this.cachedQueryIds = {
+          userByScreenName,
+          userTimeline,
+          fetchedAt: Date.now(),
+        };
+        this.logger.log(
+          `Resolved X GraphQL IDs (${attempt.label}, ${userTimeline.mode}): ${userByScreenName.operationName}=${userByScreenName.queryId}, ${userTimeline.operationName}=${userTimeline.queryId}`,
+        );
+        return this.cachedQueryIds;
+      }
+    }
+
+    this.logger.error(
+      `X bundle discovery failed (last HTTP ${lastStatus}). HTML head: ${lastHtmlSnippet.replace(/\s+/g, ' ')}`,
+    );
+    throw new Error('Could not locate X web bundle or extract GraphQL query IDs.');
   }
 
   private buildHeaders(cookieHeader: string, ct0: string, username: string) {
@@ -236,8 +398,7 @@ export class XScraperService {
 
   async fetchUserRestId(username: string, cookieHeader: string, ct0: string): Promise<string> {
     let qids = await this.resolveGraphqlQueryIds(cookieHeader);
-    const variables = JSON.stringify({ screen_name: username, withSafetyModeUserFields: true });
-    const features = JSON.stringify({
+    const legacyFeatures = JSON.stringify({
       hidden_profile_subscriptions_enabled: true,
       rweb_tipjar_consumption_enabled: true,
       responsive_web_graphql_exclude_directive_enabled: true,
@@ -250,8 +411,19 @@ export class XScraperService {
     });
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const resp = await axios.get(`https://x.com/i/api/graphql/${qids.userByScreenName}/UserByScreenName`, {
-        params: { variables, features },
+      const spec = qids.userByScreenName;
+      const isXWeb = spec.mode === 'x-web';
+      const variablesObj: Record<string, any> = isXWeb
+        ? { screenName: username, withIdentity: true }
+        : { screen_name: username, withSafetyModeUserFields: true };
+      for (const pv of spec.providedVarNames) {
+        variablesObj[pv] = false;
+      }
+
+      const resp = await axios.get(`https://x.com/i/api/graphql/${spec.queryId}/${spec.operationName}`, {
+        params: isXWeb
+          ? { variables: JSON.stringify(variablesObj) }
+          : { variables: JSON.stringify(variablesObj), features: legacyFeatures },
         headers: this.buildHeaders(cookieHeader, ct0, username),
         timeout: 20000,
         validateStatus: () => true,
@@ -263,7 +435,7 @@ export class XScraperService {
       if (resp.status === 401 || resp.status === 403) {
         throw new XAuthRequiredError(`X session expired or denied access (HTTP ${resp.status}). Update X cookies.`);
       }
-      if ((resp.status === 400 || resp.status === 404) && attempt === 0) {
+      if ((resp.status === 400 || resp.status === 404 || resp.status === 422) && attempt === 0) {
         qids = await this.resolveGraphqlQueryIds(cookieHeader, true);
         continue;
       }
@@ -271,7 +443,10 @@ export class XScraperService {
         throw new Error(`X UserByScreenName failed with HTTP ${resp.status}`);
       }
 
-      const restId = resp.data?.data?.user?.result?.rest_id;
+      const userResult =
+        resp.data?.data?.user_result_by_screen_name?.result ||
+        resp.data?.data?.user?.result;
+      const restId = userResult?.rest_id;
       if (!restId) {
         throw new XEmptyResponseError(`X user @${username} not found or suspended.`);
       }
@@ -293,18 +468,13 @@ export class XScraperService {
     }
 
     const username = params.username.toLowerCase();
-    const xUserId = params.cachedRestId || (await this.fetchUserRestId(username, cookieHeader, ct0));
     let qids = await this.resolveGraphqlQueryIds(cookieHeader);
+    let xUserId = params.cachedRestId || '';
+    if (!xUserId) {
+      xUserId = await this.fetchUserRestId(username, cookieHeader, ct0);
+    }
 
-    const tvars = JSON.stringify({
-      userId: xUserId,
-      count: 20,
-      includePromotedContent: false,
-      withQuickPromoteEligibilityTweetFields: false,
-      withVoice: true,
-      withV2Timeline: true,
-    });
-    const tfeats = JSON.stringify({
+    const legacyTfeats = JSON.stringify({
       rweb_video_screen_enabled: false,
       profile_label_improvements_pcf_label_in_post_enabled: true,
       rweb_tipjar_consumption_enabled: true,
@@ -340,8 +510,33 @@ export class XScraperService {
     });
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const resp = await axios.get(`https://x.com/i/api/graphql/${qids.userTweets}/UserTweets`, {
-        params: { variables: tvars, features: tfeats },
+      const spec = qids.userTimeline;
+      const isXWeb = spec.mode === 'x-web' && spec.operationName === 'UserOriginalsTimeline';
+
+      const variablesObj: Record<string, any> = isXWeb
+        ? {
+            count: 20,
+            cursor: null,
+            screenName: username,
+            sortByMostLiked: false,
+          }
+        : {
+            userId: xUserId,
+            count: 20,
+            includePromotedContent: false,
+            withQuickPromoteEligibilityTweetFields: false,
+            withVoice: true,
+            withV2Timeline: true,
+          };
+      for (const pv of spec.providedVarNames) {
+        variablesObj[pv] = false;
+      }
+
+      const resp = await axios.get(`https://x.com/i/api/graphql/${spec.queryId}/${spec.operationName}`, {
+        params:
+          spec.mode === 'x-web'
+            ? { variables: JSON.stringify(variablesObj) }
+            : { variables: JSON.stringify(variablesObj), features: legacyTfeats },
         headers: this.buildHeaders(cookieHeader, ct0, username),
         timeout: 25000,
         validateStatus: () => true,
@@ -353,20 +548,32 @@ export class XScraperService {
       if (resp.status === 401 || resp.status === 403) {
         throw new XAuthRequiredError(`X session expired or denied access (HTTP ${resp.status}). Update X cookies.`);
       }
-      if ((resp.status === 400 || resp.status === 404) && attempt === 0) {
+      if ((resp.status === 400 || resp.status === 404 || resp.status === 422) && attempt === 0) {
         qids = await this.resolveGraphqlQueryIds(cookieHeader, true);
         continue;
       }
       if (resp.status !== 200 || typeof resp.data !== 'object') {
-        throw new XEmptyResponseError(`X UserTweets failed for @${username} (HTTP ${resp.status}).`);
+        throw new XEmptyResponseError(`X ${spec.operationName} failed for @${username} (HTTP ${resp.status}).`);
       }
 
       const tweets = this.parseUserTweetsPayload(resp.data, username, params.stripTcoLinks ?? true);
       if (tweets.length === 0) {
-        // Check if timeline instructions exist at all; an account with 0 tweets shouldn't be treated as auth error
-        const instructions = resp.data?.data?.user?.result?.timeline?.timeline?.instructions;
+        const userResult =
+          resp.data?.data?.user_result_by_screen_name?.result ||
+          resp.data?.data?.user?.result;
+        if (userResult?.__typename === 'UserUnavailable') {
+          throw new XEmptyResponseError(`X user @${username} is unavailable or suspended.`);
+        }
+        const instructions =
+          userResult?.profile_user_originals_timeline?.timeline?.instructions ||
+          userResult?.timeline?.timeline?.instructions;
         if (!Array.isArray(instructions)) {
-          throw new XEmptyResponseError(`No timeline instructions returned for @${username}.`);
+          const gqlErr = resp.data?.errors?.[0]?.message;
+          throw new XEmptyResponseError(
+            gqlErr
+              ? `X timeline error for @${username}: ${gqlErr}`
+              : `No timeline instructions returned for @${username}.`,
+          );
         }
       }
       return { tweets, xUserId };
@@ -382,7 +589,10 @@ export class XScraperService {
     if (typename === 'TweetWithVisibilityResults' && node.tweet && typeof node.tweet === 'object') {
       node = node.tweet;
     }
-    if (node.legacy && typeof node.legacy === 'object' && (node.rest_id || node.legacy.id_str)) {
+    const hasBody =
+      (node.legacy && typeof node.legacy === 'object') ||
+      (node.details && typeof node.details === 'object');
+    if (hasBody && (node.rest_id || node.legacy?.id_str)) {
       return node;
     }
     return null;
@@ -406,7 +616,12 @@ export class XScraperService {
     }
 
     for (const [key, value] of Object.entries(obj)) {
-      if (key === 'retweeted_status_result' || key === 'quoted_status_result') {
+      if (
+        key === 'retweeted_status_result' ||
+        key === 'quoted_status_result' ||
+        key === 'quoted_tweet_results' ||
+        key === 'retweeted_tweet_results'
+      ) {
         continue;
       }
       this.collectTweetNodes(value, collected);
@@ -422,13 +637,19 @@ export class XScraperService {
     return fallbackUsername.toLowerCase();
   }
 
-  private extractHighResMedia(legacy: any): {
+  private extractHighResMedia(
+    tweetObj: any,
+    legacy: any,
+    rawText: string,
+  ): {
     imageUrls: string[];
     videoUrls: string[];
     mediaTcoUrls: string[];
     hasNonPhoto: boolean;
   } {
-    let extMedia = legacy?.extended_entities?.media;
+    let extMedia = Array.isArray(tweetObj?.media_entities2) && tweetObj.media_entities2.length > 0
+      ? tweetObj.media_entities2
+      : legacy?.extended_entities?.media;
     if (!Array.isArray(extMedia)) {
       extMedia = legacy?.entities?.media;
     }
@@ -445,6 +666,14 @@ export class XScraperService {
       if (!item || typeof item !== 'object') continue;
       if (item.url) {
         mediaTcoUrls.push(String(item.url));
+      } else if (Array.isArray(item.indices) && item.indices.length === 2 && rawText) {
+        const sliced = Array.from(rawText)
+          .slice(Number(item.indices[0]), Number(item.indices[1]))
+          .join('')
+          .trim();
+        if (/^https?:\/\/t\.co\/[A-Za-z0-9]+$/i.test(sliced)) {
+          mediaTcoUrls.push(sliced);
+        }
       }
       if (item.type === 'photo') {
         const rawUrl = item.media_url_https || item.media_url || '';
@@ -485,25 +714,49 @@ export class XScraperService {
       const tweetId = String(tweetObj.rest_id || legacy.id_str || '').trim();
       if (!tweetId || !/^\d+$/.test(tweetId)) continue;
 
+      const tweetFullText = String(tweetObj?.details?.full_text || legacy.full_text || legacy.text || '');
       const isRetweet = Boolean(
-        legacy.retweeted_status_result || String(legacy.full_text || '').startsWith('RT @'),
+        legacy.retweeted_status_result ||
+          tweetObj.retweeted_status_result ||
+          tweetObj.retweeted_tweet_results ||
+          tweetFullText.startsWith('RT @'),
       );
-      const isReply = Boolean(legacy.in_reply_to_status_id_str);
-      const isQuote = Boolean(legacy.is_quote_status || tweetObj.quoted_status_result);
+      const isReply = Boolean(
+        legacy.in_reply_to_status_id_str ||
+          tweetObj.in_reply_to_status_id_str ||
+          tweetObj.reply_to_status_results,
+      );
+      const isQuote = Boolean(
+        legacy.is_quote_status ||
+          tweetObj.quoted_status_result ||
+          tweetObj.quoted_tweet_results,
+      );
 
       let contentObj = tweetObj;
       let contentLegacy = legacy;
-      if (isRetweet && legacy.retweeted_status_result && typeof legacy.retweeted_status_result === 'object') {
-        const unwrappedRt = this.unwrapTweetResult(legacy.retweeted_status_result.result);
+      const rtContainer =
+        legacy.retweeted_status_result ||
+        tweetObj.retweeted_status_result ||
+        tweetObj.retweeted_tweet_results;
+      if (isRetweet && rtContainer && typeof rtContainer === 'object') {
+        const unwrappedRt = this.unwrapTweetResult(rtContainer.result);
         if (unwrappedRt) {
           contentObj = unwrappedRt;
           contentLegacy = unwrappedRt.legacy || legacy;
         }
       }
 
-      const noteText = contentObj?.note_tweet?.note_tweet_results?.result?.text;
-      const rawText = String(noteText || contentLegacy.full_text || contentLegacy.text || '');
-      const { imageUrls, videoUrls, mediaTcoUrls, hasNonPhoto } = this.extractHighResMedia(contentLegacy);
+      const noteText =
+        contentObj?.note_tweet?.note_tweet_results?.result?.text ||
+        contentObj?.note_tweet_results?.result?.text;
+      const rawText = String(
+        noteText || contentObj?.details?.full_text || contentLegacy.full_text || contentLegacy.text || '',
+      );
+      const { imageUrls, videoUrls, mediaTcoUrls, hasNonPhoto } = this.extractHighResMedia(
+        contentObj,
+        contentLegacy,
+        rawText,
+      );
       const cleanedText = this.cleanTweetCaption(rawText, mediaTcoUrls, stripTcoLinks);
 
       const author = this.extractScreenName(tweetObj, targetUsername);
