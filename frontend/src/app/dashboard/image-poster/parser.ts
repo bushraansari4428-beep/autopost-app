@@ -37,7 +37,7 @@ export function stripExtension(name: string): string {
   return idx > 0 ? base.slice(0, idx) : base;
 }
 
-function parseCsvRows(text: string): string[][] {
+function parseCsvRows(text: string, delimiter = ','): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -58,7 +58,7 @@ function parseCsvRows(text: string): string[][] {
       }
     } else if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ',') {
+    } else if (ch === delimiter) {
       row.push(field.trim());
       field = '';
     } else if (ch === '\r' && next === '\n') {
@@ -85,20 +85,99 @@ function parseCsvRows(text: string): string[][] {
   return rows.filter((r) => r.some((cell) => cell.length > 0));
 }
 
+export function extractHashtags(text: string): string[] {
+  if (!text) return [];
+  const matches = text.match(/#+[A-Za-z0-9_\u00C0-\u024F\u0900-\u097F\u0600-\u06FF]+/g) || [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of matches) {
+    const normalized = `#${raw.replace(/^#+/, '')}`;
+    const key = normalized.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+function normalizeTagTokens(rawTags: string, allowBareWords = false): string[] {
+  if (!rawTags || !rawTags.trim()) return [];
+  const tokens = rawTags
+    .split(/[\s,;]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const token of tokens) {
+    const cleaned = token.replace(/^#+/, '');
+    if (!cleaned || !/^[A-Za-z0-9_\u00C0-\u024F\u0900-\u097F\u0600-\u06FF]+$/.test(cleaned)) {
+      if (token.startsWith('#')) {
+        const sub = extractHashtags(token);
+        for (const s of sub) {
+          const k = s.toLowerCase();
+          if (!seen.has(k)) {
+            seen.add(k);
+            result.push(s);
+          }
+        }
+      }
+      continue;
+    }
+    if (!token.startsWith('#') && !allowBareWords) continue;
+    const tag = `#${cleaned}`;
+    const key = tag.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(tag);
+    }
+  }
+
+  return result;
+}
+
+export function combineCaptionAndHashtags(
+  caption: string,
+  rawTags: string,
+  allowBareWords = false,
+): string {
+  const base = (caption || '').trim();
+  const tags = normalizeTagTokens(rawTags, allowBareWords);
+  if (tags.length === 0) return base;
+
+  const existingKeys = new Set(extractHashtags(base).map((t) => t.toLowerCase()));
+  const missing = tags.filter((t) => !existingKeys.has(t.toLowerCase()));
+  if (missing.length === 0) return base;
+
+  const tagLine = missing.join(' ');
+  return base ? `${base}\n\n${tagLine}` : tagLine;
+}
+
+function detectCsvDelimiter(firstLine: string): string {
+  if (!firstLine.includes(',') && firstLine.includes('\t')) return '\t';
+  if (!firstLine.includes(',') && firstLine.includes(';')) return ';';
+  return ',';
+}
+
 export function parseCaptionText(rawInput: string, filenameHint = ''): ParsedCaptionResult {
   const cleaned = rawInput.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim();
   if (!cleaned) {
     return { mode: 'lines', entries: [] };
   }
 
+  const firstLine = cleaned.split('\n')[0] || '';
+  const delimiter = detectCsvDelimiter(firstLine);
   const isCsv =
     filenameHint.trim().toLowerCase().endsWith('.csv') ||
-    /^(filename|file|image|name)\s*,\s*caption/im.test(cleaned.split('\n')[0] || '');
+    /^(filename|file_name|file|image|image_name|imagename|name|caption|captions|post|post_caption|text|description|title)\s*[,;\t]\s*(caption|captions|text|description|desc|post|post_caption|message|content|title|body|hashtags|hashtag|tags|tag)/im.test(
+      firstLine,
+    );
 
   if (isCsv) {
-    const rows = parseCsvRows(cleaned);
+    const rows = parseCsvRows(cleaned, delimiter);
     if (rows.length > 0) {
-      const header = rows[0].map((h) => h.toLowerCase());
+      const header = rows[0].map((h) => h.toLowerCase().trim());
       const fileIdx = header.findIndex((h) =>
         [
           'filename',
@@ -130,11 +209,41 @@ export function parseCaptionText(rawInput: string, filenameHint = ''): ParsedCap
           'body',
         ].includes(h),
       );
+      const tagIdx = header.findIndex((h) =>
+        [
+          'hashtags',
+          'hashtag',
+          'tags',
+          'tag',
+          'hash_tags',
+          'fb_hashtags',
+          'post_hashtags',
+        ].includes(h),
+      );
+
+      const buildRowCaption = (r: string[], cIdx: number) => {
+        const baseCaption = r[cIdx] || '';
+        if (tagIdx !== -1) {
+          // Include explicit hashtag column plus any overflow unquoted hashtag cells after it (excluding file/caption columns)
+          const extraTagCells = r.filter(
+            (cell, i) => i >= tagIdx && i !== fileIdx && i !== cIdx && Boolean(cell && cell.trim()),
+          );
+          return combineCaptionAndHashtags(baseCaption, extraTagCells.join(' '), true);
+        }
+        // Also collect any unnamed trailing cells that contain #hashtags (e.g. unquoted #t1, #t2)
+        const extraHashCells = r
+          .filter((_, i) => i !== fileIdx && i !== cIdx)
+          .filter((cell) => /#\w/.test(cell));
+        if (extraHashCells.length > 0) {
+          return combineCaptionAndHashtags(baseCaption, extraHashCells.join(' '), false);
+        }
+        return baseCaption;
+      };
 
       if (fileIdx !== -1 && capIdx !== -1) {
         const entries = rows
           .slice(1)
-          .map((r) => ({ filename: r[fileIdx] || '', caption: r[capIdx] || '' }))
+          .map((r) => ({ filename: r[fileIdx] || '', caption: buildRowCaption(r, capIdx) }))
           .filter((e) => e.filename || e.caption);
         return { mode: 'csv-mapped', entries };
       }
@@ -142,23 +251,40 @@ export function parseCaptionText(rawInput: string, filenameHint = ''): ParsedCap
       if (capIdx !== -1) {
         const entries = rows
           .slice(1)
-          .map((r) => ({ caption: r[capIdx] || '' }))
+          .map((r) => ({ caption: buildRowCaption(r, capIdx) }))
           .filter((e) => e.caption);
         return { mode: 'csv-ordered', entries };
       }
 
-      // Headerless CSV: 2+ columns -> col0 filename/number, col1 caption; 1 column -> caption
-      const hasTwoCols =
+      // Headerless CSV: 2+ columns -> col0 filename/number, remaining columns caption (+ trailing #hashtags)
+      const hasFileOrNumCol =
         rows[0].length >= 2 && (/\.(jpe?g|png|webp|gif)$/i.test(rows[0][0]) || /^\d+$/.test(rows[0][0]));
-      if (hasTwoCols) {
+      if (hasFileOrNumCol) {
         return {
           mode: 'csv-mapped',
-          entries: rows.map((r) => ({ filename: r[0] || '', caption: r.slice(1).join(', ') })),
+          entries: rows.map((r) => {
+            const rest = r.slice(1);
+            const firstHashIdx = rest.findIndex((cell) => /^#/.test(cell.trim()));
+            if (firstHashIdx > 0) {
+              const cap = rest.slice(0, firstHashIdx).join(', ');
+              const tags = rest.slice(firstHashIdx).join(' ');
+              return { filename: r[0] || '', caption: combineCaptionAndHashtags(cap, tags, false) };
+            }
+            return { filename: r[0] || '', caption: rest.join(', ') };
+          }),
         };
       }
       return {
         mode: 'csv-ordered',
-        entries: rows.map((r) => ({ caption: r[0] || '' })).filter((e) => e.caption),
+        entries: rows
+          .map((r) => {
+            const extraHashCells = r.slice(1).filter((cell) => /#\w/.test(cell));
+            const cap = extraHashCells.length > 0
+              ? combineCaptionAndHashtags(r[0] || '', extraHashCells.join(' '), false)
+              : r[0] || '';
+            return { caption: cap };
+          })
+          .filter((e) => e.caption),
       };
     }
   }

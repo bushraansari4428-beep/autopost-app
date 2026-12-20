@@ -256,6 +256,24 @@ describe('ImagePoster Unit Verification', () => {
       });
       expect(nextCycleRun.toISOString()).toBe(new Date('2026-12-20T17:00:00+05:00').toISOString());
     });
+
+    it('preserves CSV caption hashtags and deduplicates optional permanent hashtags', () => {
+      const service = new ImagePosterService({} as any, {} as any, {} as any, {} as any);
+
+      expect(
+        service.buildFinalFacebookCaption(
+          'Rare ocean boulder reveals honeycomb veins.\n\n#Nature #Geology #OceanLife',
+          '',
+        ),
+      ).toBe('Rare ocean boulder reveals honeycomb veins.\n\n#Nature #Geology #OceanLife');
+
+      expect(
+        service.buildFinalFacebookCaption(
+          'Rare ocean boulder.\n\n#Nature #Geology #OceanLife',
+          '#nature ##Geology #ViralFinds',
+        ),
+      ).toBe('Rare ocean boulder.\n\n#Nature #Geology #OceanLife\n\n#ViralFinds');
+    });
   });
 
   describe('MegaService permanent delete & ImageQueue protection', () => {

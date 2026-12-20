@@ -36,6 +36,7 @@ import ConfirmModal from '@/components/ConfirmModal';
 import {
   buildAdaptiveBatches,
   computeDailySlots,
+  extractHashtags,
   isSupportedImageFilename,
   PairedPreviewItem,
   parseCaptionText,
@@ -940,7 +941,7 @@ export default function ImageAutoPostPage() {
                 <div className="flex flex-col sm:flex-row sm:items-end gap-4">
                   <div className="flex-1">
                     <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-                      Optional Permanent Hashtags
+                      Optional Extra Permanent Hashtags <span className="text-slate-500 normal-case font-normal">(CSV hashtags are always kept)</span>
                     </label>
                     <input
                       type="text"
@@ -1351,6 +1352,11 @@ export default function ImageAutoPostPage() {
                     )
                   </span>
                   <div className="flex items-center gap-3 text-[11px]">
+                    {pairedPreview.some((p) => extractHashtags(p.caption).length > 0) && (
+                      <span className="text-blue-400 font-medium">
+                        {pairedPreview.filter((p) => extractHashtags(p.caption).length > 0).length} with CSV hashtags
+                      </span>
+                    )}
                     {pairedPreview.some((p) => p.matchedBy === 'csv-filename') && (
                       <span className="text-emerald-400 font-medium">
                         {pairedPreview.filter((p) => p.matchedBy === 'csv-filename').length} matched by filename
@@ -1372,20 +1378,31 @@ export default function ImageAutoPostPage() {
                   </div>
                 ) : (
                   <div className="max-h-60 overflow-y-auto divide-y divide-white/5">
-                    {pairedPreview.slice(0, 100).map((pair) => (
-                      <div key={pair.sequenceIndex} className="px-4 py-2 flex items-center gap-3 text-xs">
-                        <span className="font-mono font-bold text-blue-400 w-9 shrink-0">
-                          #{pair.sequenceIndex}
-                        </span>
-                        <span className="text-slate-300 truncate w-44 shrink-0" title={pair.filename}>
-                          {pair.filename}
-                        </span>
-                        <span className="text-slate-500 shrink-0">→</span>
-                        <span className="text-slate-400 truncate flex-1">
-                          {pair.caption || <span className="italic text-amber-500/80">(Empty caption)</span>}
-                        </span>
-                      </div>
-                    ))}
+                    {pairedPreview.slice(0, 100).map((pair) => {
+                      const tags = extractHashtags(pair.caption);
+                      return (
+                        <div key={pair.sequenceIndex} className="px-4 py-2 flex items-center gap-3 text-xs">
+                          <span className="font-mono font-bold text-blue-400 w-9 shrink-0">
+                            #{pair.sequenceIndex}
+                          </span>
+                          <span className="text-slate-300 truncate w-44 shrink-0" title={pair.filename}>
+                            {pair.filename}
+                          </span>
+                          <span className="text-slate-500 shrink-0">→</span>
+                          <span className="text-slate-400 truncate flex-1" title={pair.caption}>
+                            {pair.caption || <span className="italic text-amber-500/80">(Empty caption)</span>}
+                          </span>
+                          {tags.length > 0 && (
+                            <span
+                              className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-medium text-emerald-300 shrink-0 max-w-[210px] truncate"
+                              title={tags.join(' ')}
+                            >
+                              {tags.join(' ')}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                     {pairedPreview.length > 100 && (
                       <div className="px-4 py-2 text-[11px] text-slate-500 text-center">
                         + {pairedPreview.length - 100} more paired items ready to upload...

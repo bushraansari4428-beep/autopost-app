@@ -27,6 +27,7 @@ export interface CampaignSettingsInput {
 export interface BatchItemMetadata {
   originalFilename: string;
   caption?: string;
+  hashtags?: string;
   sequenceNo?: number;
 }
 
@@ -406,6 +407,39 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /**
+   * Combine an item's caption (including any CSV hashtags) with optional campaign-level permanent hashtags without duplicating tags.
+   */
+  public buildFinalFacebookCaption(itemCaption?: string | null, customHashtags?: string | null): string {
+    const base = (itemCaption || '').trim();
+    const rawCustom = (customHashtags || '').trim();
+    if (!rawCustom) return base;
+
+    const normalizedCustom = rawCustom.replace(/#{2,}([A-Za-z0-9_])/g, '#$1');
+    const customTokens = normalizedCustom.split(/[\s,]+/).filter(Boolean);
+    const existingTagSet = new Set(
+      (base.match(/#+[A-Za-z0-9_\u00C0-\u024F\u0900-\u097F\u0600-\u06FF]+/g) || []).map((t) =>
+        `#${t.replace(/^#+/, '').toLowerCase()}`,
+      ),
+    );
+
+    const remainingTokens: string[] = [];
+    for (const token of customTokens) {
+      if (token.startsWith('#')) {
+        const key = `#${token.replace(/^#+/, '').toLowerCase()}`;
+        if (existingTagSet.has(key)) continue;
+        existingTagSet.add(key);
+        remainingTokens.push(`#${token.replace(/^#+/, '')}`);
+      } else {
+        remainingTokens.push(token);
+      }
+    }
+
+    const extra = remainingTokens.join(' ').trim();
+    if (!extra) return base;
+    return base ? `${base}\n\n${extra}` : extra;
+  }
+
   async uploadBatch(
     facebookPageId: string,
     user: any,
@@ -453,7 +487,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
       const file = files[idx];
       const meta = itemsMeta[idx] || { originalFilename: file.originalname, caption: '' };
       const originalFilename = (meta.originalFilename || file.originalname || `image_${idx + 1}.jpg`).trim();
-      const caption = (meta.caption || '').trim();
+      const caption = this.buildFinalFacebookCaption(meta.caption || '', meta.hashtags || '');
 
       // Hash raw uploaded bytes so re-uploading the exact original image later is always caught
       const imageHash = crypto.createHash('sha256').update(file.buffer).digest('hex');
@@ -845,11 +879,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
         imageBuffer = stripImageMetadata(imageBuffer, nextItem.mimeType);
       }
 
-      let finalCaption = (nextItem.caption || '').trim();
-      const hashtags = (campaign.customHashtags || '').trim();
-      if (hashtags) {
-        finalCaption = finalCaption ? `${finalCaption}\n\n${hashtags}` : hashtags;
-      }
+      const finalCaption = this.buildFinalFacebookCaption(nextItem.caption, campaign.customHashtags);
 
       const fbRes = await this.facebookService.uploadPhoto(
         campaign.facebookPage.pageId,
