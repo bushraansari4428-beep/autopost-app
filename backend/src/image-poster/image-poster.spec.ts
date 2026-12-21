@@ -261,6 +261,41 @@ describe('ImagePoster Unit Verification', () => {
       expect(nextCycleRun.toISOString()).toBe(new Date('2026-12-20T17:00:00+05:00').toISOString());
     });
 
+    it('schedules exact custom PKT time slots (e.g. 06:30 & 22:00) cleanly across days', () => {
+      const service: any = new ImagePosterService({} as any, {} as any, {} as any, {} as any);
+
+      // Saved at 16:50 PKT with slots ["22:00", "06:30"] -> next slot must be today 22:00 PKT
+      const saveAt = new Date('2026-12-21T16:50:00+05:00');
+      const next1 = service.computeNextRunAt({
+        isActive: true,
+        postsPerDay: 2,
+        intervalMinutes: 120,
+        startTimePkt: '06:30',
+        customSlotsPkt: '22:00,06:30',
+        postedToday: 0,
+        lastPostedDatePkt: '2026-12-21',
+        lastPostedAt: null,
+        now: saveAt,
+      });
+      expect(next1.toISOString()).toBe(new Date('2026-12-21T22:00:00+05:00').toISOString());
+
+      // After 22:00 slot runs (e.g. 22:01) -> next slot must be tomorrow 06:30 PKT
+      const ranAt = new Date('2026-12-21T22:01:00+05:00');
+      const next2 = service.computeNextRunAt({
+        isActive: true,
+        postsPerDay: 2,
+        intervalMinutes: 120,
+        startTimePkt: '06:30',
+        customSlotsPkt: '22:00,06:30',
+        postedToday: 1,
+        lastPostedDatePkt: '2026-12-21',
+        lastPostedAt: ranAt,
+        previousScheduledAt: next1,
+        now: ranAt,
+      });
+      expect(next2.toISOString()).toBe(new Date('2026-12-22T06:30:00+05:00').toISOString());
+    });
+
     it('preserves CSV caption hashtags and deduplicates optional permanent hashtags', () => {
       const service = new ImagePosterService({} as any, {} as any, {} as any, {} as any);
 

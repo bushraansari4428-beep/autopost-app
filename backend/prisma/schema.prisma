@@ -410,6 +410,7 @@ model ImageCampaign {
   postsPerDay       Int              @default(6)
   intervalMinutes   Int              @default(120)
   startTimePkt      String           @default("09:00")
+  customSlotsPkt    String?
   customHashtags    String?
   stripMetadata     Boolean          @default(true)
   isAiGenerated     Boolean          @default(true)

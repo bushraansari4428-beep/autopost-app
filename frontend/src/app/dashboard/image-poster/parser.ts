@@ -433,6 +433,37 @@ export function computeDailySlots(
   return slots;
 }
 
+export function formatClock24To12(hhmm: string): string {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((hhmm || '').trim());
+  if (!m) return hhmm;
+  const hh24 = Math.min(23, Math.max(0, Number(m[1])));
+  const mm = Math.min(59, Math.max(0, Number(m[2])));
+  const ampm = hh24 >= 12 ? 'PM' : 'AM';
+  const hh12 = hh24 % 12 === 0 ? 12 : hh24 % 12;
+  return `${hh12}:${String(mm).padStart(2, '0')} ${ampm}`;
+}
+
+export function generateDefaultCustomSlots(
+  startTimePkt: string,
+  count: number,
+  intervalMinutes: number,
+): string[] {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((startTimePkt || '09:00').trim());
+  const startMin = m ? Number(m[1]) * 60 + Number(m[2]) : 9 * 60;
+  const n = Math.min(24, Math.max(1, Number(count) || 2));
+  const gap = Math.max(5, Number(intervalMinutes) || 120);
+
+  const slots: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const totalMin = (startMin + i * gap) % (24 * 60);
+    const hh = Math.floor(totalMin / 60);
+    const mm = totalMin % 60;
+    const val = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    if (!slots.includes(val)) slots.push(val);
+  }
+  return slots;
+}
+
 export function buildAdaptiveBatches<T extends { file: File }>(
   items: T[],
   maxFiles = 4,

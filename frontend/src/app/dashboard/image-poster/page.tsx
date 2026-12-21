@@ -39,6 +39,8 @@ import {
   buildAdaptiveBatches,
   computeDailySlots,
   extractHashtags,
+  formatClock24To12,
+  generateDefaultCustomSlots,
   isSupportedImageFilename,
   PairedPreviewItem,
   parseCaptionText,
@@ -79,6 +81,7 @@ interface PageSummary {
     postsPerDay: number;
     intervalMinutes: number;
     startTimePkt: string;
+    customSlotsPkt?: string | null;
     customHashtags: string | null;
     stripMetadata: boolean;
     isAiGenerated?: boolean;
@@ -177,6 +180,8 @@ export default function ImageAutoPostPage() {
   const [postsPerDay, setPostsPerDay] = useState(6);
   const [intervalMinutes, setIntervalMinutes] = useState(120);
   const [startTimePkt, setStartTimePkt] = useState('09:00');
+  const [scheduleMode, setScheduleMode] = useState<'INTERVAL' | 'CUSTOM'>('INTERVAL');
+  const [customSlots, setCustomSlots] = useState<string[]>(['09:00', '21:00']);
   const [customHashtags, setCustomHashtags] = useState('');
   const [stripMetadata, setStripMetadata] = useState(true);
   const [isAiGenerated, setIsAiGenerated] = useState(true);
@@ -400,9 +405,24 @@ export default function ImageAutoPostPage() {
   useEffect(() => {
     if (!selectedSummary) return;
     const c = selectedSummary.campaign;
-    setPostsPerDay(c?.postsPerDay ?? 6);
-    setIntervalMinutes(c?.intervalMinutes ?? 120);
-    setStartTimePkt(c?.startTimePkt ?? '09:00');
+    const pCount = c?.postsPerDay ?? 6;
+    const iMins = c?.intervalMinutes ?? 120;
+    const sTime = c?.startTimePkt ?? '09:00';
+    const existingSlots = (c?.customSlotsPkt || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    setPostsPerDay(existingSlots.length > 0 ? existingSlots.length : pCount);
+    setIntervalMinutes(iMins);
+    setStartTimePkt(sTime);
+    if (existingSlots.length > 0) {
+      setScheduleMode('CUSTOM');
+      setCustomSlots(existingSlots);
+    } else {
+      setScheduleMode('INTERVAL');
+      setCustomSlots(generateDefaultCustomSlots(sTime, Math.min(24, pCount), iMins));
+    }
     setCustomHashtags(c?.customHashtags ?? '');
     setStripMetadata(c?.stripMetadata ?? true);
     setIsAiGenerated(c?.isAiGenerated ?? true);
@@ -410,10 +430,74 @@ export default function ImageAutoPostPage() {
   }, [selectedSummary?.page.id, activeTab]);
 
   // Keep schedule preview live
-  const dailySlots = useMemo(
-    () => computeDailySlots(startTimePkt, postsPerDay, intervalMinutes),
-    [startTimePkt, postsPerDay, intervalMinutes],
-  );
+  const dailySlots = useMemo(() => {
+    if (scheduleMode === 'CUSTOM') {
+      return [...new Set(customSlots.filter(Boolean))]
+        .sort()
+        .map((s) => formatClock24To12(s));
+    }
+    return computeDailySlots(startTimePkt, postsPerDay, intervalMinutes);
+  }, [scheduleMode, customSlots, startTimePkt, postsPerDay, intervalMinutes]);
+
+  const handleSwitchScheduleMode = (nextMode: 'INTERVAL' | 'CUSTOM') => {
+    setScheduleMode(nextMode);
+    if (nextMode === 'CUSTOM') {
+      const targetCount = Math.min(24, Math.max(1, postsPerDay));
+      setCustomSlots((prev) => {
+        if (prev.length === targetCount) return prev;
+        return generateDefaultCustomSlots(startTimePkt, targetCount, intervalMinutes);
+      });
+      setPostsPerDay(targetCount);
+    }
+  };
+
+  const handlePostsPerDayChange = (rawVal: number) => {
+    const val = Math.min(scheduleMode === 'CUSTOM' ? 24 : 100, Math.max(1, rawVal || 1));
+    setPostsPerDay(val);
+    if (scheduleMode === 'CUSTOM') {
+      setCustomSlots((prev) => {
+        if (val <= prev.length) return prev.slice(0, val);
+        const next = [...prev];
+        while (next.length < val) {
+          const last = next[next.length - 1] || startTimePkt || '09:00';
+          const [hh, mm] = last.split(':').map(Number);
+          const nextTotal = ((hh || 0) * 60 + (mm || 0) + 120) % (24 * 60);
+          const cand = `${String(Math.floor(nextTotal / 60)).padStart(2, '0')}:${String(nextTotal % 60).padStart(2, '0')}`;
+          next.push(next.includes(cand) ? `${String((Math.floor(nextTotal / 60) + 1) % 24).padStart(2, '0')}:${String(nextTotal % 60).padStart(2, '0')}` : cand);
+        }
+        return next;
+      });
+    }
+  };
+
+  const handleUpdateCustomSlot = (index: number, value: string) => {
+    if (!value) return;
+    setCustomSlots((prev) => prev.map((s, idx) => (idx === index ? value : s)));
+  };
+
+  const handleAddCustomSlot = () => {
+    if (customSlots.length >= 24) return;
+    const last = customSlots[customSlots.length - 1] || startTimePkt || '09:00';
+    const [hh, mm] = last.split(':').map(Number);
+    let nextMins = ((hh || 0) * 60 + (mm || 0) + 120) % (24 * 60);
+    let cand = `${String(Math.floor(nextMins / 60)).padStart(2, '0')}:${String(nextMins % 60).padStart(2, '0')}`;
+    let guard = 0;
+    while (customSlots.includes(cand) && guard < 24) {
+      nextMins = (nextMins + 60) % (24 * 60);
+      cand = `${String(Math.floor(nextMins / 60)).padStart(2, '0')}:${String(nextMins % 60).padStart(2, '0')}`;
+      guard++;
+    }
+    const updated = [...customSlots, cand];
+    setCustomSlots(updated);
+    setPostsPerDay(updated.length);
+  };
+
+  const handleRemoveCustomSlot = (index: number) => {
+    if (customSlots.length <= 1) return;
+    const updated = customSlots.filter((_, idx) => idx !== index);
+    setCustomSlots(updated);
+    setPostsPerDay(updated.length);
+  };
 
   // Parsed pairing preview inside Upload Modal
   const parsedCaptions = useMemo(
@@ -447,9 +531,10 @@ export default function ImageAutoPostPage() {
         method: 'PUT',
         headers: authHeaders(),
         body: JSON.stringify({
-          postsPerDay,
+          postsPerDay: scheduleMode === 'CUSTOM' ? customSlots.length : postsPerDay,
           intervalMinutes,
           startTimePkt,
+          customSlotsPkt: scheduleMode === 'CUSTOM' ? customSlots.join(',') : null,
           customHashtags,
           stripMetadata,
           isAiGenerated,
@@ -475,9 +560,10 @@ export default function ImageAutoPostPage() {
         headers: authHeaders(),
         body: JSON.stringify({
           isActive: nextState,
-          postsPerDay,
+          postsPerDay: scheduleMode === 'CUSTOM' ? customSlots.length : postsPerDay,
           intervalMinutes,
           startTimePkt,
+          customSlotsPkt: scheduleMode === 'CUSTOM' ? customSlots.join(',') : null,
           customHashtags,
           stripMetadata,
           isAiGenerated,
@@ -1134,68 +1220,163 @@ export default function ImageAutoPostPage() {
                   </div>
                 )}
 
-                {/* Schedule Grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-                      Posts Per Day
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={100}
-                      value={postsPerDay}
-                      onChange={(e) => setPostsPerDay(Math.min(100, Math.max(1, Number(e.target.value) || 1)))}
-                      className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-white/10 text-sm text-white focus:outline-none focus:border-blue-500"
-                    />
-                    <p className="text-[11px] text-slate-500 mt-1">
-                      1-month target: ~{postsPerDay * 30} images
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-                      Timing Gap
-                    </label>
-                    <div className="flex gap-2">
-                      <select
-                        value={GAP_PRESETS.some((p) => p.value === intervalMinutes) ? intervalMinutes : 'custom'}
-                        onChange={(e) => {
-                          if (e.target.value !== 'custom') setIntervalMinutes(Number(e.target.value));
-                        }}
-                        className="flex-1 px-3 py-2 rounded-xl bg-[#0d1117] border border-white/10 text-sm text-white focus:outline-none focus:border-blue-500"
+                {/* Schedule Mode Switch + Grid */}
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Posting Schedule Mode
+                    </span>
+                    <div className="inline-flex rounded-xl bg-[#0d1117] border border-white/10 p-1">
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchScheduleMode('INTERVAL')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          scheduleMode === 'INTERVAL'
+                            ? 'bg-blue-600 text-white shadow'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
                       >
-                        {GAP_PRESETS.map((p) => (
-                          <option key={p.value} value={p.value}>
-                            {p.label}
-                          </option>
-                        ))}
-                        <option value="custom">Custom (min)</option>
-                      </select>
-                      {!GAP_PRESETS.some((p) => p.value === intervalMinutes) && (
-                        <input
-                          type="number"
-                          min={5}
-                          max={1440}
-                          value={intervalMinutes}
-                          onChange={(e) => setIntervalMinutes(Math.max(5, Number(e.target.value) || 30))}
-                          className="w-20 px-2.5 py-2 rounded-xl bg-[#0d1117] border border-white/10 text-sm text-white focus:outline-none focus:border-blue-500"
-                        />
-                      )}
+                        Equal Gap (Auto)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchScheduleMode('CUSTOM')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          scheduleMode === 'CUSTOM'
+                            ? 'bg-indigo-600 text-white shadow'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Custom Times (Exact Slots)
+                      </button>
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-                      Daily Start Time (PKT)
-                    </label>
-                    <input
-                      type="time"
-                      value={startTimePkt}
-                      onChange={(e) => setStartTimePkt(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-white/10 text-sm text-white focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
+                  {scheduleMode === 'INTERVAL' ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div>
+                        <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          Posts Per Day
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={postsPerDay}
+                          onChange={(e) => handlePostsPerDayChange(Number(e.target.value))}
+                          className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-white/10 text-sm text-white focus:outline-none focus:border-blue-500"
+                        />
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          1-month target: ~{postsPerDay * 30} images
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          Timing Gap
+                        </label>
+                        <div className="flex gap-2">
+                          <select
+                            value={GAP_PRESETS.some((p) => p.value === intervalMinutes) ? intervalMinutes : 'custom'}
+                            onChange={(e) => {
+                              if (e.target.value !== 'custom') setIntervalMinutes(Number(e.target.value));
+                            }}
+                            className="flex-1 px-3 py-2 rounded-xl bg-[#0d1117] border border-white/10 text-sm text-white focus:outline-none focus:border-blue-500"
+                          >
+                            {GAP_PRESETS.map((p) => (
+                              <option key={p.value} value={p.value}>
+                                {p.label}
+                              </option>
+                            ))}
+                            <option value="custom">Custom (min)</option>
+                          </select>
+                          {!GAP_PRESETS.some((p) => p.value === intervalMinutes) && (
+                            <input
+                              type="number"
+                              min={5}
+                              max={1440}
+                              value={intervalMinutes}
+                              onChange={(e) => setIntervalMinutes(Math.max(5, Number(e.target.value) || 30))}
+                              className="w-20 px-2.5 py-2 rounded-xl bg-[#0d1117] border border-white/10 text-sm text-white focus:outline-none focus:border-blue-500"
+                            />
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          Daily Start Time (PKT)
+                        </label>
+                        <input
+                          type="time"
+                          value={startTimePkt}
+                          onChange={(e) => setStartTimePkt(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-white/10 text-sm text-white focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 rounded-xl bg-[#0d1117] border border-indigo-500/25 p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                            Posts Per Day:
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={24}
+                            value={customSlots.length}
+                            onChange={(e) => handlePostsPerDayChange(Number(e.target.value))}
+                            className="w-20 px-2.5 py-1.5 rounded-lg bg-[#111622] border border-white/10 text-xs font-bold text-white focus:outline-none focus:border-indigo-500"
+                          />
+                          <span className="text-[11px] text-slate-500">
+                            (~{customSlots.length * 30} images / month)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAddCustomSlot}
+                          disabled={customSlots.length >= 24}
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 disabled:opacity-40 border border-indigo-500/30 text-[11px] font-semibold text-indigo-300 flex items-center gap-1 transition cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Add Time Slot
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        {customSlots.map((slot, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[#111622] border border-white/10"
+                          >
+                            <span className="text-[11px] font-mono font-bold text-indigo-400 shrink-0">
+                              #{idx + 1}
+                            </span>
+                            <input
+                              type="time"
+                              value={slot}
+                              onChange={(e) => handleUpdateCustomSlot(idx, e.target.value)}
+                              className="flex-1 bg-transparent text-xs font-semibold text-white focus:outline-none"
+                            />
+                            {customSlots.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCustomSlot(idx)}
+                                title="Remove slot"
+                                className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Each post publishes daily at its exact PKT time above (independent of Video schedule). Click <strong className="text-slate-200">Save Schedule</strong> to apply.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 {/* Hashtags + Strip Metadata + Save */}
@@ -1271,7 +1452,9 @@ export default function ImageAutoPostPage() {
                 <div className="rounded-xl bg-[#0d1117] border border-white/5 px-3.5 py-2.5">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
                     <CalendarClock className="w-3.5 h-3.5 text-blue-400" />
-                    Daily PKT 24h Cycle Preview ({dailySlots.length}/{postsPerDay} slots fit in 24h window)
+                    {scheduleMode === 'CUSTOM'
+                      ? `Custom Exact PKT Slots (${dailySlots.length} daily)`
+                      : `Daily PKT 24h Cycle Preview (${dailySlots.length}/${postsPerDay} slots fit in 24h window)`}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {dailySlots.map((slot, i) => (
