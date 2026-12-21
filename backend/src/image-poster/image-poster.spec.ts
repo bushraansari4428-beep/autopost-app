@@ -148,6 +148,7 @@ describe('ImagePoster Unit Verification', () => {
               startTimePkt: '09:00',
               customHashtags: '#daily',
               stripMetadata: true,
+              isAiGenerated: true,
               postedToday: 0,
               lastPostedDatePkt: '2026-12-18',
               lastPostedAt: null,
@@ -185,6 +186,7 @@ describe('ImagePoster Unit Verification', () => {
         };
         const fbMock: any = {
           uploadPhoto: jest.fn().mockResolvedValue({ id: 'fb_photo_1', post_id: '123456_999' }),
+          markPostAsAiGenerated: jest.fn().mockResolvedValue(true),
         };
         const logsMock: any = { log: jest.fn().mockResolvedValue(undefined) };
 
@@ -201,6 +203,7 @@ describe('ImagePoster Unit Verification', () => {
           'Morning vibe\n\n#daily',
           '001.jpg',
         );
+        expect(fbMock.markPostAsAiGenerated).toHaveBeenCalledWith('123456_999', 'fb-token');
         expect(megaMock.deleteFile).toHaveBeenCalledWith(
           'https://mega.nz/file/abc#xyz',
           undefined,
@@ -398,6 +401,43 @@ describe('ImagePoster Unit Verification', () => {
       expect(res.deletedTrashItems).toBe(1);
       expect(res.deletedVideoFiles).toBe(1);
       expect(res.protectedImageQueueFiles).toBe(1);
+    });
+  });
+
+  describe('AI Disclosure labeling & backfill', () => {
+    it('backfills AI labels on posted items and returns accurate counts', async () => {
+      const prismaMock: any = {
+        facebookPage: {
+          findMany: jest.fn().mockResolvedValue([{ id: 'page-uuid-1' }]),
+        },
+        imageQueueItem: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              facebookPostId: '123_1',
+              campaign: { facebookPage: { accessToken: 'tok-1' } },
+            },
+            {
+              facebookPostId: '123_2',
+              campaign: { facebookPage: { accessToken: 'tok-1' } },
+            },
+          ]),
+        },
+      };
+
+      const fbMock: any = {
+        markPostAsAiGenerated: jest
+          .fn()
+          .mockResolvedValueOnce(true)
+          .mockResolvedValueOnce(false),
+      };
+      const logsMock: any = { log: jest.fn().mockResolvedValue(undefined) };
+
+      const service = new ImagePosterService(prismaMock, fbMock, {} as any, logsMock);
+      const res = await service.backfillAiLabels({ id: 'user-1', role: 'ADMIN' }, { daysBack: 14 });
+
+      expect(res).toEqual({ total: 2, succeeded: 1, failed: 1 });
+      expect(fbMock.markPostAsAiGenerated).toHaveBeenNthCalledWith(1, '123_1', 'tok-1');
+      expect(fbMock.markPostAsAiGenerated).toHaveBeenNthCalledWith(2, '123_2', 'tok-1');
     });
   });
 });

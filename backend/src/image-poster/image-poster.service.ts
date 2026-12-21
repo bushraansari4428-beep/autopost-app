@@ -22,6 +22,7 @@ export interface CampaignSettingsInput {
   startTimePkt?: string;
   customHashtags?: string | null;
   stripMetadata?: boolean;
+  isAiGenerated?: boolean;
 }
 
 export interface BatchItemMetadata {
@@ -242,6 +243,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
           intervalMinutes: 120,
           startTimePkt: '09:00',
           stripMetadata: true,
+          isAiGenerated: true,
           postedToday: 0,
           lastPostedDatePkt: todayPkt,
           nextRunAt: null,
@@ -395,6 +397,8 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
     const isActive = input.isActive !== undefined ? Boolean(input.isActive) : campaign.isActive;
     const stripMetadata =
       input.stripMetadata !== undefined ? Boolean(input.stripMetadata) : campaign.stripMetadata;
+    const isAiGenerated =
+      input.isAiGenerated !== undefined ? Boolean(input.isAiGenerated) : campaign.isAiGenerated;
     const customHashtags =
       input.customHashtags !== undefined
         ? (input.customHashtags || '').trim() || null
@@ -425,6 +429,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
         intervalMinutes,
         startTimePkt,
         stripMetadata,
+        isAiGenerated,
         customHashtags,
         postedToday,
         lastPostedDatePkt: cycleKey,
@@ -917,6 +922,12 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
       );
 
       const fbPostId = fbRes?.post_id || fbRes?.id || null;
+      if (fbPostId && campaign.isAiGenerated) {
+        await this.facebookService.markPostAsAiGenerated(
+          fbPostId,
+          campaign.facebookPage.accessToken,
+        );
+      }
       const now = new Date();
       const { cycleKey } = this.getCampaignCycle(campaign.startTimePkt, now);
 
@@ -1073,6 +1084,73 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
       ...res,
       deletedStaleDbVideos: deletedDbVideos.count,
     };
+  }
+
+  async backfillAiLabels(user: any, params?: { campaignId?: string; daysBack?: number }) {
+    const pages = await this.getAccessiblePages(user);
+    const accessiblePageIds = pages.map((p) => p.id);
+    if (accessiblePageIds.length === 0) {
+      return { total: 0, succeeded: 0, failed: 0 };
+    }
+
+    const daysBack = Math.min(90, Math.max(1, Math.round(Number(params?.daysBack) || 14)));
+    const since = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000);
+
+    if (params?.campaignId) {
+      await this.assertCampaignAccess(params.campaignId, user);
+    }
+
+    const items = await this.prisma.imageQueueItem.findMany({
+      where: {
+        facebookPageId: { in: accessiblePageIds },
+        status: 'POSTED',
+        facebookPostId: { not: null },
+        OR: [{ postedAt: { gte: since } }, { updatedAt: { gte: since } }],
+        ...(params?.campaignId
+          ? { campaignId: params.campaignId }
+          : { campaign: { isAiGenerated: true } }),
+      },
+      include: {
+        campaign: {
+          include: {
+            facebookPage: true,
+          },
+        },
+      },
+      orderBy: { postedAt: 'desc' },
+    });
+
+    let succeeded = 0;
+    let failed = 0;
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const postId = item.facebookPostId;
+      const accessToken = item.campaign?.facebookPage?.accessToken;
+      if (!postId || !accessToken) {
+        failed++;
+        continue;
+      }
+
+      const ok = await this.facebookService.markPostAsAiGenerated(postId, accessToken);
+      if (ok) succeeded++;
+      else failed++;
+
+      if (i < items.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    }
+
+    if (items.length > 0) {
+      await this.logsService.log(
+        'INFO',
+        `[Image AutoPost] Backfilled Meta AI info label: ${succeeded}/${items.length} past post(s) succeeded`,
+        { campaignId: params?.campaignId || null, daysBack, total: items.length, succeeded, failed },
+        user.id,
+      );
+    }
+
+    return { total: items.length, succeeded, failed };
   }
 
   private async runOneTimeMegaVideoPurge() {

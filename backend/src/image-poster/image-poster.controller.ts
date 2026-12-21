@@ -37,6 +37,14 @@ export class ImagePosterController {
     return this.imagePosterService.cleanupMegaStorage(req.user);
   }
 
+  @Post('backfill-ai-labels')
+  backfillAiLabels(
+    @Request() req: any,
+    @Body() body?: { campaignId?: string; daysBack?: number },
+  ) {
+    return this.imagePosterService.backfillAiLabels(req.user, body);
+  }
+
   @Put('campaigns/:pageId')
   upsertCampaign(
     @Request() req: any,

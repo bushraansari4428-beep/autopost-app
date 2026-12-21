@@ -3,7 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 @Injectable()
 export class FacebookService {
   private readonly logger = new Logger(FacebookService.name);
-  private readonly graphApiVersion = 'v19.0';
+  private readonly graphApiVersion = 'v22.0';
   private readonly graphApiBase = `https://graph.facebook.com/${this.graphApiVersion}`;
 
   /**
@@ -204,6 +204,49 @@ export class FacebookService {
 
     this.logger.log(`Successfully published photo. FB Photo ID: ${data.id}, Post ID: ${data.post_id || data.id}`);
     return data;
+  }
+
+  /**
+   * Applies Meta's self-disclosure "AI info" label to a published post.
+   * Non-blocking: logs a warning instead of throwing so queue processing is never interrupted.
+   */
+  async markPostAsAiGenerated(postId: string, accessToken: string): Promise<boolean> {
+    if (!postId) {
+      this.logger.warn('markPostAsAiGenerated called with empty postId');
+      return false;
+    }
+
+    const url = `${this.graphApiBase}/${postId}`;
+    const body = new URLSearchParams({
+      is_ai_generated: 'true',
+      access_token: accessToken,
+    });
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: body.toString(),
+      });
+
+      const data = await response.json();
+      if (!response.ok || data.error) {
+        this.logger.warn(
+          `Failed to apply AI label to post ${postId}: ${JSON.stringify(data.error || data)}`,
+        );
+        return false;
+      }
+
+      this.logger.log(`Successfully applied AI-generated label to FB Post ID: ${postId}`);
+      return true;
+    } catch (err: any) {
+      this.logger.warn(
+        `Exception while applying AI label to post ${postId}: ${err?.message || err}`,
+      );
+      return false;
+    }
   }
 
   /**

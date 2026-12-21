@@ -412,6 +412,7 @@ model ImageCampaign {
   startTimePkt      String           @default("09:00")
   customHashtags    String?
   stripMetadata     Boolean          @default(true)
+  isAiGenerated     Boolean          @default(true)
   postedToday       Int              @default(0)
   lastPostedDatePkt String?
   lastPostedAt      DateTime?

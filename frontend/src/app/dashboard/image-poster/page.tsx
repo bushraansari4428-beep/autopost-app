@@ -26,6 +26,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UploadCloud,
   Video,
@@ -80,6 +81,7 @@ interface PageSummary {
     startTimePkt: string;
     customHashtags: string | null;
     stripMetadata: boolean;
+    isAiGenerated?: boolean;
     postedToday: number;
     lastPostedAt: string | null;
     nextRunAt: string | null;
@@ -177,6 +179,7 @@ export default function ImageAutoPostPage() {
   const [startTimePkt, setStartTimePkt] = useState('09:00');
   const [customHashtags, setCustomHashtags] = useState('');
   const [stripMetadata, setStripMetadata] = useState(true);
+  const [isAiGenerated, setIsAiGenerated] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const [togglingActive, setTogglingActive] = useState(false);
   const [postingNext, setPostingNext] = useState(false);
@@ -205,6 +208,8 @@ export default function ImageAutoPostPage() {
   } | null>(null);
   const [cleaningMega, setCleaningMega] = useState(false);
   const [confirmMegaCleanModal, setConfirmMegaCleanModal] = useState(false);
+  const [backfillingAi, setBackfillingAi] = useState(false);
+  const [confirmBackfillModal, setConfirmBackfillModal] = useState(false);
 
   // 1-Month / Custom Image Bulk Uploader Modal
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -343,6 +348,33 @@ export default function ImageAutoPostPage() {
     }
   };
 
+  const handleBackfillAiLabels = async () => {
+    setConfirmBackfillModal(false);
+    setBackfillingAi(true);
+    try {
+      const res = await fetch('/api/image-poster/backfill-ai-labels', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          ...(selectedSummary?.campaign?.id ? { campaignId: selectedSummary.campaign.id } : {}),
+          daysBack: 14,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Backfill failed');
+      addToast(
+        data.total === 0
+          ? 'No past posted items found in the last 14 days for this campaign.'
+          : `AI label applied to ${data.succeeded} of ${data.total} past posts.`,
+        data.succeeded > 0 || data.total === 0 ? 'success' : 'error',
+      );
+    } catch (err: any) {
+      addToast(err.message || 'Failed to apply AI labels to past posts.', 'error');
+    } finally {
+      setBackfillingAi(false);
+    }
+  };
+
   useEffect(() => {
     let urlPageId: string | null = null;
     let shouldOpenUpload = false;
@@ -374,6 +406,7 @@ export default function ImageAutoPostPage() {
     setStartTimePkt(c?.startTimePkt ?? '09:00');
     setCustomHashtags(c?.customHashtags ?? '');
     setStripMetadata(c?.stripMetadata ?? true);
+    setIsAiGenerated(c?.isAiGenerated ?? true);
     fetchItems(selectedSummary.page.id, activeTab);
   }, [selectedSummary?.page.id, activeTab]);
 
@@ -420,6 +453,7 @@ export default function ImageAutoPostPage() {
           startTimePkt,
           customHashtags,
           stripMetadata,
+          isAiGenerated,
         }),
       });
       if (!res.ok) throw new Error('Save failed');
@@ -447,6 +481,7 @@ export default function ImageAutoPostPage() {
           startTimePkt,
           customHashtags,
           stripMetadata,
+          isAiGenerated,
         }),
       });
       if (!res.ok) throw new Error('Toggle failed');
@@ -771,6 +806,16 @@ export default function ImageAutoPostPage() {
         onClose={() => setConfirmMegaCleanModal(false)}
       />
 
+      <ConfirmModal
+        isOpen={confirmBackfillModal}
+        title="Label Past Posts as AI"
+        message={`Apply Meta's AI-generated ("AI info") self-disclosure label to all published posts from the last 14 days${selectedSummary ? ` on "${selectedSummary.page.name}"` : ''}?`}
+        confirmText="Label Past Posts"
+        isDanger={false}
+        onConfirm={handleBackfillAiLabels}
+        onClose={() => setConfirmBackfillModal(false)}
+      />
+
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -783,7 +828,19 @@ export default function ImageAutoPostPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={() => setConfirmBackfillModal(true)}
+            disabled={backfillingAi}
+            className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 border border-amber-500/30 text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-2 transition"
+          >
+            {backfillingAi ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            Label Past Posts as AI
+          </button>
           <button
             onClick={() => fetchOverview()}
             className="px-3.5 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-white/10 text-xs font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2 transition"
@@ -1178,6 +1235,36 @@ export default function ImageAutoPostPage() {
                       <Save className="w-3.5 h-3.5" />
                     )}
                     Save Schedule
+                  </button>
+                </div>
+
+                {/* Meta AI Self-Disclosure Toggle */}
+                <div className="rounded-xl bg-[#0d1117] border border-white/10 px-4 py-3 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="text-xs font-semibold text-white">
+                        Auto-Apply Meta AI Label (<code className="text-amber-300">AI info</code>)
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Automatically marks published photos as AI-generated on Facebook to prevent &lsquo;Unlabeled realistic AI content&rsquo; reach restrictions.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isAiGenerated}
+                    onClick={() => setIsAiGenerated((prev) => !prev)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                      isAiGenerated ? 'bg-emerald-500' : 'bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
+                        isAiGenerated ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
                   </button>
                 </div>
 
