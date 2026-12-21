@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 :root {
+  --font-plus-jakarta: "Plus Jakarta Sans";
+  --font-jetbrains-mono: "JetBrains Mono";
   --background: #0f172a; /* slate-900 */
   --foreground: #f8fafc; /* slate-50 */
   --primary: #3b82f6; /* blue-500 */
