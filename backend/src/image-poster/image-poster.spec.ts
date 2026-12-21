@@ -274,6 +274,85 @@ describe('ImagePoster Unit Verification', () => {
         ),
       ).toBe('Rare ocean boulder.\n\n#Nature #Geology #OceanLife\n\n#ViralFinds');
     });
+
+    it('exposes videoMapping metadata in getOverview for TikTok/YouTube/Instagram pages and allows >24 postsPerDay', async () => {
+      const prismaMock: any = {
+        facebookPage: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'page-tk', pageId: '111', name: 'TikTok Page', status: 'ACTIVE', tokenExpiry: null },
+            { id: 'page-cloud', pageId: '222', name: 'Cloud Page', status: 'ACTIVE', tokenExpiry: null },
+          ]),
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'page-tk',
+            pageId: '111',
+            name: 'TikTok Page',
+            userId: 'user-1',
+            status: 'ACTIVE',
+            user: { id: 'user-1', megaEmail: null, megaPassword: null },
+          }),
+        },
+        imageCampaign: {
+          findMany: jest.fn().mockResolvedValue([]),
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'camp-tk',
+            userId: 'user-1',
+            facebookPageId: 'page-tk',
+            isActive: true,
+            postsPerDay: 6,
+            intervalMinutes: 120,
+            startTimePkt: '09:00',
+            customHashtags: null,
+            stripMetadata: true,
+            postedToday: 0,
+            lastPostedDatePkt: '2026-12-21',
+            lastPostedAt: null,
+            nextRunAt: null,
+            lastError: null,
+            user: { id: 'user-1', megaEmail: null, megaPassword: null },
+            facebookPage: { id: 'page-tk', pageId: '111', name: 'TikTok Page', status: 'ACTIVE' },
+          }),
+          update: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'camp-tk', ...data })),
+        },
+        mapping: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'map-1',
+              facebookPageId: 'page-tk',
+              status: 'ACTIVE',
+              scheduledTime: '04:30',
+              videosPerDay: 1,
+              source: { id: 'src-1', platform: 'TIKTOK', name: 'Creator TK', url: 'https://www.tiktok.com/@creator' },
+            },
+          ]),
+        },
+        imageQueueItem: {
+          groupBy: jest.fn().mockResolvedValue([]),
+        },
+      };
+
+      const service = new ImagePosterService(prismaMock, {} as any, {} as any, {} as any);
+      const overview = await service.getOverview({ id: 'user-1', role: 'ADMIN' });
+
+      expect(overview.stats.videoMappedPages).toBe(1);
+      expect(overview.pages[0].videoMapping).toEqual({
+        id: 'map-1',
+        status: 'ACTIVE',
+        platform: 'TIKTOK',
+        sourceName: 'Creator TK',
+        sourceUrl: 'https://www.tiktok.com/@creator',
+        scheduledTime: '04:30',
+        videosPerDay: 1,
+      });
+      expect(overview.pages[1].videoMapping).toBeNull();
+
+      const updated: any = await service.upsertCampaignSettings(
+        'page-tk',
+        { id: 'user-1', role: 'ADMIN' },
+        { postsPerDay: 40, intervalMinutes: 30 },
+      );
+      expect(updated.postsPerDay).toBe(40);
+      expect(updated.intervalMinutes).toBe(30);
+    });
   });
 
   describe('MegaService permanent delete & ImageQueue protection', () => {

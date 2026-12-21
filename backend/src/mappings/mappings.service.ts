@@ -107,7 +107,7 @@ export class MappingsService {
     });
   }
 
-  findAll(user?: any) {
+  async findAll(user?: any) {
     if (!user) {
       return [];
     }
@@ -116,7 +116,7 @@ export class MappingsService {
       ? [{ userId: user.id }, { userId: null }]
       : [{ userId: user.id }];
 
-    return this.prisma.mapping.findMany({
+    const mappings = await this.prisma.mapping.findMany({
       where: {
         OR: [
           { source: { OR: userCondition } },
@@ -133,6 +133,55 @@ export class MappingsService {
         },
         facebookPage: true,
       }
+    });
+
+    const pageIds = Array.from(new Set(mappings.map(m => m.facebookPageId).filter(Boolean)));
+    if (pageIds.length === 0) {
+      return mappings;
+    }
+
+    const [campaigns, groupedCounts] = await Promise.all([
+      this.prisma.imageCampaign.findMany({
+        where: { facebookPageId: { in: pageIds } },
+      }),
+      this.prisma.imageQueueItem.groupBy({
+        by: ['facebookPageId', 'status'],
+        where: { facebookPageId: { in: pageIds } },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const campaignByPageId = new Map(campaigns.map(c => [c.facebookPageId, c]));
+    const countsByPageId = new Map<string, { pending: number; posted: number; failed: number }>();
+    for (const row of groupedCounts) {
+      const entry = countsByPageId.get(row.facebookPageId) || { pending: 0, posted: 0, failed: 0 };
+      const cnt = row._count._all;
+      if (row.status === 'PENDING' || row.status === 'PROCESSING') entry.pending += cnt;
+      else if (row.status === 'POSTED') entry.posted += cnt;
+      else if (row.status === 'FAILED') entry.failed += cnt;
+      countsByPageId.set(row.facebookPageId, entry);
+    }
+
+    return mappings.map(m => {
+      const c = campaignByPageId.get(m.facebookPageId) || null;
+      const counts = countsByPageId.get(m.facebookPageId) || { pending: 0, posted: 0, failed: 0 };
+      return {
+        ...m,
+        imageCampaign: c
+          ? {
+              id: c.id,
+              isActive: c.isActive,
+              postsPerDay: c.postsPerDay,
+              intervalMinutes: c.intervalMinutes,
+              startTimePkt: c.startTimePkt,
+              postedToday: c.postedToday,
+              lastPostedDatePkt: c.lastPostedDatePkt,
+              nextRunAt: c.nextRunAt,
+              lastError: c.lastError,
+            }
+          : null,
+        imageCounts: counts,
+      };
     });
   }
 

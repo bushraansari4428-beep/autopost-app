@@ -265,6 +265,16 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
       where: { facebookPageId: { in: pageIds } },
     });
 
+    const mappings = await this.prisma.mapping.findMany({
+      where: { facebookPageId: { in: pageIds } },
+      include: {
+        source: {
+          select: { id: true, platform: true, name: true, url: true },
+        },
+      },
+    });
+    const mappingByPageId = new Map(mappings.map((m) => [m.facebookPageId, m]));
+
     const groupedCounts = await this.prisma.imageQueueItem.groupBy({
       by: ['campaignId', 'status'],
       where: { facebookPageId: { in: pageIds } },
@@ -296,10 +306,12 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
     let totalPosted = 0;
     let totalFailed = 0;
     let activeCampaigns = 0;
+    let videoMappedPages = 0;
 
     const now = new Date();
     const pageSummaries = pages.map((p) => {
       const c = campaignByPageId.get(p.id) || null;
+      const m = mappingByPageId.get(p.id) || null;
       const counts = c ? countsMap.get(c.id) || { pending: 0, processing: 0, posted: 0, failed: 0 } : { pending: 0, processing: 0, posted: 0, failed: 0 };
       const cycleKey = c ? this.getCampaignCycle(c.startTimePkt, now).cycleKey : todayPkt;
       const effectivePostedToday = c && c.lastPostedDatePkt === cycleKey ? c.postedToday : 0;
@@ -311,6 +323,9 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
       totalPosted += counts.posted;
       totalFailed += counts.failed;
       if (c?.isActive) activeCampaigns++;
+      if (m?.source?.platform && m.source.platform !== 'MEGA_CLOUD') {
+        videoMappedPages++;
+      }
 
       return {
         page: {
@@ -320,6 +335,17 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
           status: p.status,
           tokenExpiry: p.tokenExpiry,
         },
+        videoMapping: m
+          ? {
+              id: m.id,
+              status: m.status,
+              platform: m.source?.platform || null,
+              sourceName: m.source?.name || null,
+              sourceUrl: m.source?.url || null,
+              scheduledTime: m.scheduledTime || null,
+              videosPerDay: m.videosPerDay ?? 1,
+            }
+          : null,
         campaign: c
           ? {
               ...c,
@@ -338,6 +364,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
       stats: {
         connectedPages: pages.length,
         activeCampaigns,
+        videoMappedPages,
         totalPending,
         totalPosted,
         totalFailed,
@@ -352,7 +379,7 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
 
     const postsPerDay =
       input.postsPerDay !== undefined
-        ? Math.min(24, Math.max(1, Math.round(Number(input.postsPerDay) || 6)))
+        ? Math.min(100, Math.max(1, Math.round(Number(input.postsPerDay) || 6)))
         : campaign.postsPerDay;
 
     const intervalMinutes =

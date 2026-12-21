@@ -28,6 +28,7 @@ import {
   ShieldCheck,
   Trash2,
   UploadCloud,
+  Video,
   X,
   AlertTriangle,
 } from 'lucide-react';
@@ -62,6 +63,15 @@ interface PageSummary {
     status: string;
     tokenExpiry: string | null;
   };
+  videoMapping?: {
+    id: string;
+    status: string;
+    platform: string | null;
+    sourceName: string | null;
+    sourceUrl: string | null;
+    scheduledTime: string | null;
+    videosPerDay: number;
+  } | null;
   campaign: {
     id: string;
     isActive: boolean;
@@ -99,6 +109,9 @@ interface QueueItem {
 }
 
 const GAP_PRESETS = [
+  { label: '10 min', value: 10 },
+  { label: '15 min', value: 15 },
+  { label: '20 min', value: 20 },
   { label: '30 min', value: 30 },
   { label: '45 min', value: 45 },
   { label: '1 hour', value: 60 },
@@ -110,13 +123,48 @@ const GAP_PRESETS = [
   { label: '4 hours', value: 240 },
 ];
 
+const EXTERNAL_VIDEO_PLATFORMS = new Set([
+  'TIKTOK',
+  'YOUTUBE',
+  'INSTAGRAM',
+  'XIAOHONGSHU',
+  'KUAISHOU',
+  'DRIVE',
+  'LOCAL_FOLDER',
+]);
+
+function formatPlatformLabel(platform?: string | null): string {
+  if (!platform) return '';
+  if (platform === 'MEGA_CLOUD') return 'CLOUD';
+  if (platform === 'LOCAL_FOLDER') return 'LOCAL';
+  return platform;
+}
+
+function getPlatformBadgeClass(platform?: string | null): string {
+  switch (platform) {
+    case 'TIKTOK':
+      return 'bg-pink-500/15 text-pink-300 border-pink-500/30';
+    case 'YOUTUBE':
+      return 'bg-red-500/15 text-red-300 border-red-500/30';
+    case 'INSTAGRAM':
+      return 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30';
+    case 'MEGA_CLOUD':
+      return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
+    default:
+      return 'bg-purple-500/15 text-purple-300 border-purple-500/30';
+  }
+}
+
 export default function ImageAutoPostPage() {
   const [loading, setLoading] = useState(true);
   const [pages, setPages] = useState<PageSummary[]>([]);
   const [selectedPageId, setSelectedPageId] = useState<string>('');
+  const [pageFilter, setPageFilter] = useState<'ALL' | 'VIDEO_MAPPED' | 'TIKTOK' | 'ACTIVE_IMAGES'>('ALL');
+  const [pageSearch, setPageSearch] = useState('');
   const [stats, setStats] = useState({
     connectedPages: 0,
     activeCampaigns: 0,
+    videoMappedPages: 0,
     totalPending: 0,
     totalPosted: 0,
     totalFailed: 0,
@@ -158,13 +206,16 @@ export default function ImageAutoPostPage() {
   const [cleaningMega, setCleaningMega] = useState(false);
   const [confirmMegaCleanModal, setConfirmMegaCleanModal] = useState(false);
 
-  // 1-Month Bulk Uploader Modal
+  // 1-Month / Custom Image Bulk Uploader Modal
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [rawImageFiles, setRawImageFiles] = useState<File[]>([]);
   const [extractingZip, setExtractingZip] = useState(false);
   const [captionText, setCaptionText] = useState('');
   const [captionFileName, setCaptionFileName] = useState('');
+  const [inlineCaptions, setInlineCaptions] = useState<Record<string, string>>({});
   const [reverseSort, setReverseSort] = useState(false);
+  const [autoActivateOnUpload, setAutoActivateOnUpload] = useState(true);
+  const [postFirstImmediately, setPostFirstImmediately] = useState(false);
   const [uploadingPack, setUploadingPack] = useState(false);
   const [uploadProgress, setUploadProgress] = useState({ done: 0, total: 0, batch: 0, totalBatches: 0 });
 
@@ -190,7 +241,24 @@ export default function ImageAutoPostPage() {
     [pages, selectedPageId],
   );
 
-  const fetchOverview = async (silent = false) => {
+  const filteredPages = useMemo(() => {
+    const q = pageSearch.trim().toLowerCase();
+    return pages.filter((entry) => {
+      const platform = entry.videoMapping?.platform || '';
+      if (pageFilter === 'VIDEO_MAPPED' && !EXTERNAL_VIDEO_PLATFORMS.has(platform)) return false;
+      if (pageFilter === 'TIKTOK' && platform !== 'TIKTOK') return false;
+      if (pageFilter === 'ACTIVE_IMAGES' && !entry.campaign?.isActive) return false;
+      if (q) {
+        const nameMatch = entry.page.name.toLowerCase().includes(q);
+        const sourceMatch = (entry.videoMapping?.sourceName || '').toLowerCase().includes(q);
+        const platMatch = platform.toLowerCase().includes(q);
+        if (!nameMatch && !sourceMatch && !platMatch) return false;
+      }
+      return true;
+    });
+  }, [pages, pageFilter, pageSearch]);
+
+  const fetchOverview = async (silent = false, preferredPageId?: string | null) => {
     if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/image-poster/overview', { headers: authHeaders() });
@@ -202,15 +270,19 @@ export default function ImageAutoPostPage() {
         data.stats || {
           connectedPages: 0,
           activeCampaigns: 0,
+          videoMappedPages: 0,
           totalPending: 0,
           totalPosted: 0,
           totalFailed: 0,
         },
       );
       if (loadedPages.length > 0) {
-        setSelectedPageId((prev) =>
-          prev && loadedPages.some((p) => p.page.id === prev) ? prev : loadedPages[0].page.id,
-        );
+        setSelectedPageId((prev) => {
+          if (preferredPageId && loadedPages.some((p) => p.page.id === preferredPageId)) {
+            return preferredPageId;
+          }
+          return prev && loadedPages.some((p) => p.page.id === prev) ? prev : loadedPages[0].page.id;
+        });
       }
     } catch {
       if (!silent) addToast('Failed to load Image AutoPost overview.', 'error');
@@ -272,7 +344,22 @@ export default function ImageAutoPostPage() {
   };
 
   useEffect(() => {
-    fetchOverview();
+    let urlPageId: string | null = null;
+    let shouldOpenUpload = false;
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      urlPageId = params.get('pageId');
+      shouldOpenUpload = params.get('upload') === '1';
+      if (urlPageId || shouldOpenUpload) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    }
+    fetchOverview(false, urlPageId).then(() => {
+      if (shouldOpenUpload) {
+        setAutoActivateOnUpload(true);
+        setShowUploadModal(true);
+      }
+    });
     fetchMegaStorage();
     const timer = setInterval(() => fetchOverview(true), 25000);
     return () => clearInterval(timer);
@@ -302,10 +389,23 @@ export default function ImageAutoPostPage() {
     [captionText, captionFileName],
   );
 
-  const pairedPreview: PairedPreviewItem[] = useMemo(
-    () => pairImagesWithCaptions(rawImageFiles, parsedCaptions, reverseSort),
-    [rawImageFiles, parsedCaptions, reverseSort],
-  );
+  const pairedPreview: PairedPreviewItem[] = useMemo(() => {
+    const base = pairImagesWithCaptions(rawImageFiles, parsedCaptions, reverseSort);
+    return base.map((item) => {
+      const key = `${item.file.name}:${item.file.size}`;
+      const override = inlineCaptions[key];
+      if (override !== undefined) {
+        return { ...item, caption: override };
+      }
+      return item;
+    });
+  }, [rawImageFiles, parsedCaptions, reverseSort, inlineCaptions]);
+
+  const openUploadModalForSelected = () => {
+    setAutoActivateOnUpload(!(selectedSummary?.campaign?.isActive ?? false));
+    setPostFirstImmediately(false);
+    setShowUploadModal(true);
+  };
 
   const handleSaveSchedule = async () => {
     if (!selectedSummary) return;
@@ -345,6 +445,7 @@ export default function ImageAutoPostPage() {
           postsPerDay,
           intervalMinutes,
           startTimePkt,
+          customHashtags,
           stripMetadata,
         }),
       });
@@ -509,11 +610,40 @@ export default function ImageAutoPostPage() {
         });
       }
 
+      if (totalUploaded > 0 && autoActivateOnUpload && !selectedSummary.campaign?.isActive) {
+        await fetch(`/api/image-poster/campaigns/${selectedSummary.page.id}`, {
+          method: 'PUT',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            isActive: true,
+            postsPerDay,
+            intervalMinutes,
+            startTimePkt,
+            customHashtags,
+            stripMetadata,
+          }),
+        }).catch(() => {});
+      }
+
+      let immediateNotice = '';
+      if (totalUploaded > 0 && postFirstImmediately) {
+        try {
+          const postRes = await fetch(
+            `/api/image-poster/campaigns/${selectedSummary.page.id}/post-next`,
+            { method: 'POST', headers: authHeaders() },
+          );
+          if (postRes.ok) {
+            immediateNotice = ' • #1 posted immediately!';
+          }
+        } catch {}
+      }
+
       const dupCount = totalDupImg + totalDupCap;
       addToast(
         `Queued ${totalUploaded} image(s) for ${selectedSummary.page.name}` +
           (dupCount > 0 ? ` • Skipped ${dupCount} repeat(s)` : '') +
-          (totalFailed > 0 ? ` • ${totalFailed} failed` : ''),
+          (totalFailed > 0 ? ` • ${totalFailed} failed` : '') +
+          immediateNotice,
         totalUploaded > 0 ? 'success' : 'info',
       );
 
@@ -521,6 +651,7 @@ export default function ImageAutoPostPage() {
       setRawImageFiles([]);
       setCaptionText('');
       setCaptionFileName('');
+      setInlineCaptions({});
       await Promise.all([fetchOverview(true), fetchItems(selectedSummary.page.id, 'PENDING', true)]);
       setActiveTab('PENDING');
     } catch {
@@ -648,7 +779,7 @@ export default function ImageAutoPostPage() {
             Image AutoPost
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            Upload 1-month sequential image &amp; caption packs per page. Auto-discards posted media with zero repeats.
+            Inject custom images or sequential packs onto any page — including active TikTok, YouTube &amp; Instagram video-mapped pages.
           </p>
         </div>
 
@@ -662,11 +793,11 @@ export default function ImageAutoPostPage() {
           </button>
           {selectedSummary && (
             <button
-              onClick={() => setShowUploadModal(true)}
+              onClick={openUploadModalForSelected}
               className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-xs font-semibold uppercase tracking-wider text-white flex items-center gap-2 shadow-lg shadow-blue-500/20 transition"
             >
               <Plus className="w-4 h-4" />
-              Upload 1-Month Pack
+              Inject Images / Pack
             </button>
           )}
         </div>
@@ -739,61 +870,115 @@ export default function ImageAutoPostPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Panel: Connected Pages Selector */}
           <div className="lg:col-span-4 rounded-2xl bg-[#111622] border border-white/10 overflow-hidden">
-            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Connected Pages ({pages.length})
-              </span>
-              <span className="text-[11px] text-slate-500">Select page</span>
-            </div>
-            <div className="divide-y divide-white/5 max-h-[680px] overflow-y-auto">
-              {pages.map((entry) => {
-                const isSelected = selectedSummary?.page.id === entry.page.id;
-                const isOn = entry.campaign?.isActive ?? false;
-                return (
+            <div className="px-4 py-3 border-b border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Connected Pages ({filteredPages.length}/{pages.length})
+                </span>
+                <span className="text-[11px] text-slate-500">Select page</span>
+              </div>
+
+              {/* Filter Tabs */}
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { key: 'ALL', label: 'All' },
+                    { key: 'VIDEO_MAPPED', label: `Video Mapped (${stats.videoMappedPages || 0})` },
+                    { key: 'TIKTOK', label: 'TikTok' },
+                    { key: 'ACTIVE_IMAGES', label: 'Images ON' },
+                  ] as const
+                ).map((tab) => (
                   <button
-                    key={entry.page.id}
-                    onClick={() => setSelectedPageId(entry.page.id)}
-                    className={`w-full text-left px-4 py-3.5 transition flex items-center justify-between gap-3 ${
-                      isSelected
-                        ? 'bg-blue-500/15 border-l-2 border-l-blue-500'
-                        : 'hover:bg-white/[0.03]'
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setPageFilter(tab.key)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wide transition cursor-pointer ${
+                      pageFilter === tab.key
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-800/80 text-slate-400 hover:text-white'
                     }`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            isOn ? 'bg-emerald-400' : 'bg-slate-600'
-                          }`}
-                        />
-                        <p className="text-sm font-semibold text-white truncate">
-                          {entry.page.name}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2.5 mt-1 text-[11px] text-slate-400">
-                        <span>{entry.counts.pending} queued</span>
-                        {entry.counts.estimatedDaysLeft > 0 && (
-                          <span className="text-blue-400 font-medium">
-                            ~{entry.counts.estimatedDaysLeft}d supply
-                          </span>
-                        )}
-                        <span>
-                          Today {entry.campaign?.postedToday ?? 0}/{entry.campaign?.postsPerDay ?? 6}
-                        </span>
-                      </div>
-                    </div>
-                    <span
-                      className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
-                        isOn
-                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                          : 'bg-slate-800 text-slate-400 border border-white/10'
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Search Input */}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={pageSearch}
+                  onChange={(e) => setPageSearch(e.target.value)}
+                  placeholder="Search page or TikTok/YT source..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#0d1117] border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+            <div className="divide-y divide-white/5 max-h-[620px] overflow-y-auto">
+              {filteredPages.length === 0 ? (
+                <div className="py-10 px-4 text-center text-xs text-slate-500">
+                  No pages match this filter.
+                </div>
+              ) : (
+                filteredPages.map((entry) => {
+                  const isSelected = selectedSummary?.page.id === entry.page.id;
+                  const isOn = entry.campaign?.isActive ?? false;
+                  const plat = entry.videoMapping?.platform;
+                  return (
+                    <button
+                      key={entry.page.id}
+                      onClick={() => setSelectedPageId(entry.page.id)}
+                      className={`w-full text-left px-4 py-3.5 transition flex items-center justify-between gap-3 ${
+                        isSelected
+                          ? 'bg-blue-500/15 border-l-2 border-l-blue-500'
+                          : 'hover:bg-white/[0.03]'
                       }`}
                     >
-                      {isOn ? 'ON' : 'OFF'}
-                    </span>
-                  </button>
-                );
-              })}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              isOn ? 'bg-emerald-400' : 'bg-slate-600'
+                            }`}
+                          />
+                          <p className="text-sm font-semibold text-white truncate">
+                            {entry.page.name}
+                          </p>
+                          {plat && (
+                            <span
+                              className={`shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${getPlatformBadgeClass(plat)}`}
+                              title={entry.videoMapping?.sourceName || plat}
+                            >
+                              {formatPlatformLabel(plat)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2.5 mt-1 text-[11px] text-slate-400">
+                          <span>{entry.counts.pending} queued</span>
+                          {entry.counts.estimatedDaysLeft > 0 && (
+                            <span className="text-blue-400 font-medium">
+                              ~{entry.counts.estimatedDaysLeft}d supply
+                            </span>
+                          )}
+                          <span>
+                            Today {entry.campaign?.postedToday ?? 0}/{entry.campaign?.postsPerDay ?? 6}
+                          </span>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                          isOn
+                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                            : 'bg-slate-800 text-slate-400 border border-white/10'
+                        }`}
+                      >
+                        {isOn ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
             </div>
           </div>
 
@@ -857,14 +1042,34 @@ export default function ImageAutoPostPage() {
                       Post Next Now
                     </button>
                     <button
-                      onClick={() => setShowUploadModal(true)}
+                      onClick={openUploadModalForSelected}
                       className="px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-xs font-semibold text-blue-300 flex items-center gap-1.5 transition"
                     >
                       <UploadCloud className="w-3.5 h-3.5" />
-                      Add Content
+                      Inject Images
                     </button>
                   </div>
                 </div>
+
+                {selectedSummary.videoMapping && (
+                  <div className="rounded-xl bg-indigo-500/10 border border-indigo-500/25 px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Video className="w-4 h-4 text-indigo-400 shrink-0" />
+                      <span className="text-slate-200">
+                        Dual AutoPost active with{' '}
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border mx-1 ${getPlatformBadgeClass(selectedSummary.videoMapping.platform)}`}>
+                          {formatPlatformLabel(selectedSummary.videoMapping.platform)}
+                        </span>
+                        <strong className="text-white">{selectedSummary.videoMapping.sourceName}</strong>
+                        {' '}({selectedSummary.videoMapping.status === 'PAUSED' ? 'Video PAUSED' : 'Video ON'}
+                        {selectedSummary.videoMapping.scheduledTime ? ` @ ${selectedSummary.videoMapping.scheduledTime} PKT` : ''})
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-indigo-300 font-medium">
+                      Videos &amp; Images post independently
+                    </span>
+                  </div>
+                )}
 
                 {selectedSummary.campaign?.lastError && (
                   <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-300 flex items-start gap-2">
@@ -882,9 +1087,9 @@ export default function ImageAutoPostPage() {
                     <input
                       type="number"
                       min={1}
-                      max={24}
+                      max={100}
                       value={postsPerDay}
-                      onChange={(e) => setPostsPerDay(Math.min(24, Math.max(1, Number(e.target.value) || 1)))}
+                      onChange={(e) => setPostsPerDay(Math.min(100, Math.max(1, Number(e.target.value) || 1)))}
                       className="w-full px-3 py-2 rounded-xl bg-[#0d1117] border border-white/10 text-sm text-white focus:outline-none focus:border-blue-500"
                     />
                     <p className="text-[11px] text-slate-500 mt-1">
@@ -1050,7 +1255,7 @@ export default function ImageAutoPostPage() {
                 ) : filteredItems.length === 0 ? (
                   <div className="py-12 text-center text-sm text-slate-500">
                     {activeTab === 'PENDING'
-                      ? 'No pending images queued. Click "Upload 1-Month Pack" to load sequential content.'
+                      ? 'No pending images queued. Click "Inject Images" to load custom images or a full pack.'
                       : 'No posted or failed items recorded for this page yet.'}
                   </div>
                 ) : (
@@ -1209,10 +1414,10 @@ export default function ImageAutoPostPage() {
               <div>
                 <h3 className="text-base font-bold text-white flex items-center gap-2">
                   <Layers className="w-4 h-4 text-blue-400" />
-                  Upload 1-Month Sequential Pack — {selectedSummary.page.name}
+                  Inject Images / Sequential Pack — {selectedSummary.page.name}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Select all images (or a .zip / folder) and attach your captions (.txt or .csv). Preview shows exact pairing before upload.
+                  Select any number of images (1, 10, or 1-month .zip / folder) and optionally attach captions (.txt / .csv) or type them inline below.
                 </p>
               </div>
               <button
@@ -1380,21 +1585,31 @@ export default function ImageAutoPostPage() {
                   <div className="max-h-60 overflow-y-auto divide-y divide-white/5">
                     {pairedPreview.slice(0, 100).map((pair) => {
                       const tags = extractHashtags(pair.caption);
+                      const inlineKey = `${pair.file.name}:${pair.file.size}`;
                       return (
                         <div key={pair.sequenceIndex} className="px-4 py-2 flex items-center gap-3 text-xs">
                           <span className="font-mono font-bold text-blue-400 w-9 shrink-0">
                             #{pair.sequenceIndex}
                           </span>
-                          <span className="text-slate-300 truncate w-44 shrink-0" title={pair.filename}>
+                          <span className="text-slate-300 truncate w-40 shrink-0" title={pair.filename}>
                             {pair.filename}
                           </span>
                           <span className="text-slate-500 shrink-0">→</span>
-                          <span className="text-slate-400 truncate flex-1" title={pair.caption}>
-                            {pair.caption || <span className="italic text-amber-500/80">(Empty caption)</span>}
-                          </span>
+                          <input
+                            type="text"
+                            value={pair.caption}
+                            onChange={(e) =>
+                              setInlineCaptions((prev) => ({
+                                ...prev,
+                                [inlineKey]: e.target.value,
+                              }))
+                            }
+                            placeholder="Optional caption for this image..."
+                            className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-[#111622] border border-white/10 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500"
+                          />
                           {tags.length > 0 && (
                             <span
-                              className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-medium text-emerald-300 shrink-0 max-w-[210px] truncate"
+                              className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-medium text-emerald-300 shrink-0 max-w-[180px] truncate"
                               title={tags.join(' ')}
                             >
                               {tags.join(' ')}
@@ -1434,29 +1649,51 @@ export default function ImageAutoPostPage() {
               )}
             </div>
 
-            <div className="px-5 py-3.5 border-t border-white/10 flex items-center justify-end gap-3 bg-[#0d1117]">
-              <button
-                onClick={() => setShowUploadModal(false)}
-                disabled={uploadingPack}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-semibold text-slate-300"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleStartBatchUpload}
-                disabled={uploadingPack || pairedPreview.length === 0}
-                className="px-5 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-40 text-xs font-semibold uppercase tracking-wider text-white flex items-center gap-2"
-              >
-                {uploadingPack ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Uploading...
-                  </>
-                ) : (
-                  <>
-                    <UploadCloud className="w-3.5 h-3.5" /> Queue {pairedPreview.length} Sequential Post(s)
-                  </>
-                )}
-              </button>
+            <div className="px-5 py-3.5 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#0d1117]">
+              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoActivateOnUpload}
+                    onChange={(e) => setAutoActivateOnUpload(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-800 text-emerald-500 focus:ring-0"
+                  />
+                  <span>Auto-turn ON Image AutoPost</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={postFirstImmediately}
+                    onChange={(e) => setPostFirstImmediately(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-0"
+                  />
+                  <span>Post #1 immediately</span>
+                </label>
+              </div>
+              <div className="flex items-center justify-end gap-3">
+                <button
+                  onClick={() => setShowUploadModal(false)}
+                  disabled={uploadingPack}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-semibold text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={handleStartBatchUpload}
+                  disabled={uploadingPack || pairedPreview.length === 0}
+                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-40 text-xs font-semibold uppercase tracking-wider text-white flex items-center gap-2"
+                >
+                  {uploadingPack ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> Uploading...
+                    </>
+                  ) : (
+                    <>
+                      <UploadCloud className="w-3.5 h-3.5" /> Queue {pairedPreview.length} Image(s)
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
-import { Clock, RotateCw } from 'lucide-react';
+import Link from 'next/link';
+import { Clock, Image as ImageIcon, RotateCw, UploadCloud } from 'lucide-react';
 import ToastContainer, { ToastMessage } from '@/components/Toast';
 import ConfirmModal from '@/components/ConfirmModal';
 
@@ -35,6 +36,61 @@ export default function MappingsPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [testingId, setTestingId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [togglingImagePageId, setTogglingImagePageId] = useState<string | null>(null);
+
+  const toggleImageCampaign = async (facebookPageId: string, currentActive: boolean, pageName?: string) => {
+    const nextActive = !currentActive;
+    setTogglingImagePageId(facebookPageId);
+    setMappings(prev =>
+      prev.map(m =>
+        m.facebookPageId === facebookPageId
+          ? {
+              ...m,
+              imageCampaign: {
+                ...(m.imageCampaign || { postsPerDay: 6, intervalMinutes: 120, startTimePkt: '09:00', postedToday: 0 }),
+                isActive: nextActive,
+              },
+            }
+          : m
+      )
+    );
+    try {
+      const res = await fetch(`/api/image-poster/campaigns/${facebookPageId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('token')}`
+        },
+        body: JSON.stringify({ isActive: nextActive })
+      });
+      if (res.ok) {
+        addToast(
+          `Image AutoPost turned ${nextActive ? 'ON' : 'OFF'}${pageName ? ` for ${pageName}` : ''}`,
+          'success'
+        );
+      } else {
+        setMappings(prev =>
+          prev.map(m =>
+            m.facebookPageId === facebookPageId && m.imageCampaign
+              ? { ...m, imageCampaign: { ...m.imageCampaign, isActive: currentActive } }
+              : m
+          )
+        );
+        addToast('Failed to toggle Image AutoPost', 'error');
+      }
+    } catch {
+      setMappings(prev =>
+        prev.map(m =>
+          m.facebookPageId === facebookPageId && m.imageCampaign
+            ? { ...m, imageCampaign: { ...m.imageCampaign, isActive: currentActive } }
+            : m
+        )
+      );
+      addToast('Failed to toggle Image AutoPost', 'error');
+    } finally {
+      setTogglingImagePageId(null);
+    }
+  };
 
   const toggleMappingStatus = async (id: string, currentStatus?: string) => {
     const newStatus = currentStatus === 'PAUSED' ? 'ACTIVE' : 'PAUSED';
@@ -458,6 +514,64 @@ export default function MappingsPage() {
                   >
                     Save
                   </button>
+                </div>
+              </div>
+
+              {/* Tier 4: Dual Image Injection Strip */}
+              <div className="border-t border-gray-700/50 pt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center flex-wrap gap-2.5 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-sky-300">
+                    <ImageIcon className="w-4 h-4 text-sky-400" />
+                    <span>Image Injection (Same Page):</span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={togglingImagePageId === mapping.facebookPageId}
+                    onClick={() =>
+                      toggleImageCampaign(
+                        mapping.facebookPageId,
+                        Boolean(mapping.imageCampaign?.isActive),
+                        mapping.facebookPage?.name
+                      )
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer disabled:opacity-50 ${
+                      mapping.imageCampaign?.isActive
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                        : 'bg-slate-800/90 text-slate-400 border-slate-700 hover:text-slate-200'
+                    }`}
+                    title="Toggle Image AutoPost ON/OFF on this page"
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        mapping.imageCampaign?.isActive ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                      }`}
+                    />
+                    <span>Images: {mapping.imageCampaign?.isActive ? 'ON' : 'OFF'}</span>
+                  </button>
+                  <span className="text-[11px] text-slate-400">
+                    <strong className="text-slate-200">{mapping.imageCounts?.pending ?? 0}</strong> queued
+                    {' • '}
+                    <strong className="text-slate-200">{mapping.imageCampaign?.postsPerDay ?? 6}</strong>/day
+                    {(mapping.imageCounts?.posted ?? 0) > 0 && (
+                      <> • <span className="text-indigo-300">{mapping.imageCounts.posted} posted</span></>
+                    )}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <Link
+                    href={`/dashboard/image-poster?pageId=${mapping.facebookPageId}`}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
+                  >
+                    Manage Queue
+                  </Link>
+                  <Link
+                    href={`/dashboard/image-poster?pageId=${mapping.facebookPageId}&upload=1`}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 hover:text-white border border-sky-500/30 text-xs font-semibold transition shadow-sm shadow-sky-500/10"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5" />
+                    <span>Inject Images</span>
+                  </Link>
                 </div>
               </div>
             </div>

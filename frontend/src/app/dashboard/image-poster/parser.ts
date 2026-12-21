@@ -412,7 +412,7 @@ export function computeDailySlots(
 ): string[] {
   const match = /^(\d{1,2}):(\d{2})$/.exec((startTimePkt || '09:00').trim());
   const startMin = match ? Number(match[1]) * 60 + Number(match[2]) : 9 * 60;
-  const count = Math.min(24, Math.max(1, Number(postsPerDay) || 6));
+  const count = Math.min(100, Math.max(1, Number(postsPerDay) || 6));
   const gap = Math.max(5, Number(intervalMinutes) || 120);
 
   const slots: string[] = [];
