@@ -356,7 +356,6 @@ export default function ImageAutoPostPage() {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({
-          ...(selectedSummary?.campaign?.id ? { campaignId: selectedSummary.campaign.id } : {}),
           daysBack: 14,
         }),
       });
@@ -364,8 +363,8 @@ export default function ImageAutoPostPage() {
       if (!res.ok) throw new Error(data.message || 'Backfill failed');
       addToast(
         data.total === 0
-          ? 'No past posted items found in the last 14 days for this campaign.'
-          : `AI label applied to ${data.succeeded} of ${data.total} past posts.`,
+          ? 'No past posted items found in the last 14 days for AI-enabled campaigns.'
+          : `AI label applied to ${data.succeeded} of ${data.total} past posts across your AI pages.`,
         data.succeeded > 0 || data.total === 0 ? 'success' : 'error',
       );
     } catch (err: any) {
@@ -809,7 +808,7 @@ export default function ImageAutoPostPage() {
       <ConfirmModal
         isOpen={confirmBackfillModal}
         title="Label Past Posts as AI"
-        message={`Apply Meta's AI-generated ("AI info") self-disclosure label to all published posts from the last 14 days${selectedSummary ? ` on "${selectedSummary.page.name}"` : ''}?`}
+        message="Apply Meta's AI-generated ('AI info') self-disclosure label to all published posts from the last 14 days across your AI-enabled pages?"
         confirmText="Label Past Posts"
         isDanger={false}
         onConfirm={handleBackfillAiLabels}

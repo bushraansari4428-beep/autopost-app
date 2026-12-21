@@ -5,6 +5,7 @@ import * as path from 'path';
 import { stripImageMetadata } from './image-metadata.util';
 import { ImagePosterService } from './image-poster.service';
 import { MegaService } from '../workers/mega.service';
+import { FacebookService } from '../facebook/facebook.service';
 
 describe('ImagePoster Unit Verification', () => {
   describe('stripImageMetadata', () => {
@@ -438,6 +439,30 @@ describe('ImagePoster Unit Verification', () => {
       expect(res).toEqual({ total: 2, succeeded: 1, failed: 1 });
       expect(fbMock.markPostAsAiGenerated).toHaveBeenNthCalledWith(1, '123_1', 'tok-1');
       expect(fbMock.markPostAsAiGenerated).toHaveBeenNthCalledWith(2, '123_2', 'tok-1');
+    });
+
+    it('calls Graph API v27.0 POST /{postId} with is_ai_generated=true', async () => {
+      const fb = new FacebookService();
+      const origFetch = global.fetch;
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: true }),
+      });
+      global.fetch = fetchMock as any;
+
+      try {
+        const ok = await fb.markPostAsAiGenerated('12345_67890', 'page-tok');
+        expect(ok).toBe(true);
+        expect(fetchMock).toHaveBeenCalledWith(
+          'https://graph.facebook.com/v27.0/12345_67890',
+          expect.objectContaining({
+            method: 'POST',
+            body: 'is_ai_generated=true&access_token=page-tok',
+          }),
+        );
+      } finally {
+        global.fetch = origFetch;
+      }
     });
   });
 });

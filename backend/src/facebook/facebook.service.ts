@@ -208,6 +208,8 @@ export class FacebookService {
 
   /**
    * Applies Meta's self-disclosure "AI info" label to a published post.
+   * Uses Graph API v27.0+ because Meta introduced `is_ai_generated` on POST /{post-id} in v27.0
+   * (earlier versions v22.0-v26.0 reject `is_ai_generated` with OAuth error #100).
    * Non-blocking: logs a warning instead of throwing so queue processing is never interrupted.
    */
   async markPostAsAiGenerated(postId: string, accessToken: string): Promise<boolean> {
@@ -216,7 +218,7 @@ export class FacebookService {
       return false;
     }
 
-    const url = `${this.graphApiBase}/${postId}`;
+    const url = `https://graph.facebook.com/v27.0/${postId}`;
     const body = new URLSearchParams({
       is_ai_generated: 'true',
       access_token: accessToken,
