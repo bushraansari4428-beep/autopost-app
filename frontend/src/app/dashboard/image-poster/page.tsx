@@ -200,6 +200,7 @@ export default function ImageAutoPostPage() {
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editingCaption, setEditingCaption] = useState('');
   const [confirmClearModal, setConfirmClearModal] = useState(false);
+  const [syncingCsvCaptions, setSyncingCsvCaptions] = useState(false);
 
   // MEGA Storage Meter & Cleanup
   const [megaStorage, setMegaStorage] = useState<{
@@ -833,6 +834,50 @@ export default function ImageAutoPostPage() {
     if (res.ok) {
       addToast('Moved back to PENDING queue for next slot.', 'success');
       await Promise.all([fetchOverview(true), fetchItems(selectedSummary.page.id, activeTab, true)]);
+    }
+  };
+
+  const handleSyncCsvCaptions = async (fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (!file || !selectedSummary) return;
+    setSyncingCsvCaptions(true);
+    try {
+      const text = await file.text();
+      const parsed = parseCaptionText(text, file.name);
+      if (parsed.entries.length === 0) {
+        addToast('No valid captions/hashtags found in the selected file.', 'error');
+        return;
+      }
+
+      const payload = {
+        mode: parsed.mode,
+        entries: parsed.entries.map((e, idx) => ({
+          filename: e.filename,
+          caption: e.caption,
+          sequenceNo: idx + 1,
+        })),
+      };
+
+      const res = await fetch(
+        `/api/image-poster/campaigns/${selectedSummary.page.id}/sync-captions`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(payload),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Sync failed');
+
+      addToast(
+        `Updated ${data.updated} of ${data.totalPending} queued post(s) with CSV captions & hashtags (no images re-uploaded)!`,
+        data.updated > 0 ? 'success' : 'info',
+      );
+      await fetchItems(selectedSummary.page.id, activeTab, true);
+    } catch (err: any) {
+      addToast(err.message || 'Failed to sync CSV captions.', 'error');
+    } finally {
+      setSyncingCsvCaptions(false);
     }
   };
 
@@ -1556,12 +1601,36 @@ export default function ImageAutoPostPage() {
                       />
                     </div>
                     {activeTab === 'PENDING' && selectedSummary.counts.pending > 0 && (
-                      <button
-                        onClick={() => setConfirmClearModal(true)}
-                        className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-xs font-semibold text-rose-400 transition"
-                      >
-                        Clear Queue
-                      </button>
+                      <>
+                        <label
+                          title="Update pending captions & hashtags from a .csv/.txt file without re-uploading images"
+                          className={`cursor-pointer px-2.5 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-xs font-semibold text-emerald-300 flex items-center gap-1.5 transition ${
+                            syncingCsvCaptions ? 'opacity-50 pointer-events-none' : ''
+                          }`}
+                        >
+                          {syncingCsvCaptions ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <FileText className="w-3.5 h-3.5" />
+                          )}
+                          Sync CSV Hashtags
+                          <input
+                            type="file"
+                            accept=".csv,.txt,text/csv,text/plain,application/vnd.ms-excel"
+                            onChange={(e) => {
+                              handleSyncCsvCaptions(e.target.files);
+                              e.target.value = '';
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                        <button
+                          onClick={() => setConfirmClearModal(true)}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-xs font-semibold text-rose-400 transition"
+                        >
+                          Clear Queue
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

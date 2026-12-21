@@ -499,5 +499,79 @@ describe('ImagePoster Unit Verification', () => {
         global.fetch = origFetch;
       }
     });
+
+    it('syncs CSV captions & hashtags onto existing PENDING queue items without re-uploading images', async () => {
+      const updateMock = jest.fn().mockResolvedValue({});
+      const prismaMock: any = {
+        facebookPage: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'page-uuid-1',
+            pageId: '123456',
+            name: 'Unexplained Finds',
+            userId: 'user-1',
+            user: { id: 'user-1', megaEmail: null, megaPassword: null },
+          }),
+        },
+        imageCampaign: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'camp-1',
+            userId: 'user-1',
+            facebookPageId: 'page-uuid-1',
+            facebookPage: { id: 'page-uuid-1', name: 'Unexplained Finds' },
+            user: { id: 'user-1', megaEmail: null, megaPassword: null },
+          }),
+        },
+        imageQueueItem: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'item-23',
+              sequenceNo: 23,
+              originalFilename: 'unexplained_finds_2026-12-18_23.png',
+              caption: 'Old caption 23',
+            },
+            {
+              id: 'item-24',
+              sequenceNo: 24,
+              originalFilename: 'unexplained_finds_2026-12-18_24.png',
+              caption: 'Caption 24\n\n#History #Mystery',
+            },
+          ]),
+          update: updateMock,
+        },
+      };
+
+      const logsMock: any = { log: jest.fn().mockResolvedValue(undefined) };
+      const service = new ImagePosterService(prismaMock, {} as any, {} as any, logsMock);
+
+      const res = await service.syncCaptionsFromCsv(
+        'page-uuid-1',
+        { id: 'user-1', role: 'ADMIN' },
+        {
+          mode: 'csv-mapped',
+          entries: [
+            {
+              filename: 'unexplained_finds_2026-12-18_23.png',
+              caption: 'New caption 23\n\n#AncientHistory #Unexplained',
+              sequenceNo: 23,
+            },
+            {
+              filename: 'unexplained_finds_2026-12-18_24.png',
+              caption: 'Caption 24\n\n#History #Mystery',
+              sequenceNo: 24,
+            },
+          ],
+        },
+      );
+
+      expect(res).toEqual({ totalPending: 2, updated: 1, unchanged: 1, unmatched: 0 });
+      expect(updateMock).toHaveBeenCalledTimes(1);
+      expect(updateMock).toHaveBeenCalledWith({
+        where: { id: 'item-23' },
+        data: {
+          caption: 'New caption 23\n\n#AncientHistory #Unexplained',
+          captionHash: expect.any(String),
+        },
+      });
+    });
   });
 });

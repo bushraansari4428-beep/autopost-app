@@ -783,6 +783,109 @@ export class ImagePosterService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  async syncCaptionsFromCsv(
+    facebookPageId: string,
+    user: any,
+    payload: {
+      mode?: string;
+      entries: Array<{ filename?: string; caption: string; sequenceNo: number }>;
+    },
+  ) {
+    const entries = Array.isArray(payload?.entries) ? payload.entries : [];
+    if (entries.length === 0) {
+      throw new BadRequestException('No valid captions/rows found in file.');
+    }
+
+    const campaign = await this.ensureCampaign(facebookPageId, user);
+    const items = await this.prisma.imageQueueItem.findMany({
+      where: { campaignId: campaign.id, status: { in: ['PENDING', 'FAILED'] } },
+      orderBy: { sequenceNo: 'asc' },
+      select: { id: true, sequenceNo: true, originalFilename: true, caption: true },
+    });
+
+    const stripExt = (name: string) => {
+      const base = (name.split('/').pop()?.split('\\').pop() || name).trim().toLowerCase();
+      const dot = base.lastIndexOf('.');
+      return dot > 0 ? base.slice(0, dot) : base;
+    };
+
+    const byExact = new Map<string, string>();
+    const byStem = new Map<string, string>();
+    const byNumStem = new Map<string, string>();
+    const bySeq = new Map<number, string>();
+
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const seq = Number(e.sequenceNo) || i + 1;
+      bySeq.set(seq, e.caption || '');
+      const fn = (e.filename || '').trim().toLowerCase();
+      if (!fn) continue;
+      const base = fn.split('/').pop()?.split('\\').pop() || fn;
+      if (!byExact.has(base)) byExact.set(base, e.caption || '');
+      const stem = stripExt(base);
+      if (stem && !byStem.has(stem)) byStem.set(stem, e.caption || '');
+      if (/^\d+$/.test(stem)) {
+        const nk = String(Number(stem));
+        if (!byNumStem.has(nk)) byNumStem.set(nk, e.caption || '');
+      }
+    }
+
+    let updated = 0;
+    let unchanged = 0;
+    let unmatched = 0;
+    const ops: Array<{ id: string; caption: string; captionHash: string }> = [];
+
+    for (const item of items) {
+      const lower = (item.originalFilename || '').trim().toLowerCase();
+      const stem = stripExt(lower);
+      const nk = /^\d+$/.test(stem) ? String(Number(stem)) : '';
+      const matched =
+        byExact.get(lower) ??
+        byStem.get(stem) ??
+        (nk ? byNumStem.get(nk) : undefined) ??
+        (payload?.mode !== 'csv-mapped' ? bySeq.get(item.sequenceNo) : bySeq.get(item.sequenceNo));
+
+      if (matched === undefined) {
+        unmatched++;
+        continue;
+      }
+
+      const nextCaption = this.buildFinalFacebookCaption(matched, '');
+      if (nextCaption === item.caption) {
+        unchanged++;
+        continue;
+      }
+
+      const normalized = nextCaption.toLowerCase().replace(/\s+/g, ' ').trim();
+      const captionHash = crypto.createHash('sha256').update(normalized).digest('hex');
+      ops.push({ id: item.id, caption: nextCaption, captionHash });
+    }
+
+    for (let i = 0; i < ops.length; i += 25) {
+      const slice = ops.slice(i, i + 25);
+      await Promise.all(
+        slice.map((op) =>
+          this.prisma.imageQueueItem.update({
+            where: { id: op.id },
+            data: { caption: op.caption, captionHash: op.captionHash },
+          }),
+        ),
+      );
+    }
+    updated = ops.length;
+
+    if (updated > 0) {
+      await this.logsService.log(
+        'INFO',
+        `[Image AutoPost] Synced CSV captions & hashtags for ${updated}/${items.length} queued item(s) on ${campaign.facebookPage.name}`,
+        { pageId: campaign.facebookPageId, updated, unchanged, unmatched },
+        campaign.userId,
+      );
+    }
+
+    return { totalPending: items.length, updated, unchanged, unmatched };
+  }
+
   async moveItemSequence(itemId: string, user: any, direction: 'up' | 'down') {
     const item = await this.prisma.imageQueueItem.findUnique({ where: { id: itemId } });
     if (!item) throw new NotFoundException('Queue item not found.');

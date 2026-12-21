@@ -69,6 +69,19 @@ export class ImagePosterController {
     return this.imagePosterService.uploadBatch(pageId, req.user, files, items);
   }
 
+  @Post('campaigns/:pageId/sync-captions')
+  syncCaptionsFromCsv(
+    @Request() req: any,
+    @Param('pageId') pageId: string,
+    @Body()
+    body: {
+      mode?: string;
+      entries: Array<{ filename?: string; caption: string; sequenceNo: number }>;
+    },
+  ) {
+    return this.imagePosterService.syncCaptionsFromCsv(pageId, req.user, body);
+  }
+
   @Get('campaigns/:pageId/items')
   getCampaignItems(
     @Request() req: any,
