@@ -39,10 +39,12 @@ import {
   buildAdaptiveBatches,
   computeDailySlots,
   extractHashtags,
+  format12hPartsTo24h,
   formatClock24To12,
   generateDefaultCustomSlots,
   isSupportedImageFilename,
   PairedPreviewItem,
+  parse24hTo12hParts,
   parseCaptionText,
   pairImagesWithCaptions,
 } from './parser';
@@ -1345,32 +1347,79 @@ export default function ImageAutoPostPage() {
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                        {customSlots.map((slot, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[#111622] border border-white/10"
-                          >
-                            <span className="text-[11px] font-mono font-bold text-indigo-400 shrink-0">
-                              #{idx + 1}
-                            </span>
-                            <input
-                              type="time"
-                              value={slot}
-                              onChange={(e) => handleUpdateCustomSlot(idx, e.target.value)}
-                              className="flex-1 bg-transparent text-xs font-semibold text-white focus:outline-none"
-                            />
-                            {customSlots.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveCustomSlot(idx)}
-                                title="Remove slot"
-                                className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                        {customSlots.map((slot, idx) => {
+                          const parts = parse24hTo12hParts(slot);
+                          return (
+                            <div
+                              key={idx}
+                              className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-[#111622] border border-white/10"
+                            >
+                              <span className="text-[11px] font-mono font-bold text-indigo-400 shrink-0 mr-0.5">
+                                #{idx + 1}
+                              </span>
+                              <select
+                                value={parts.hour12}
+                                onChange={(e) =>
+                                  handleUpdateCustomSlot(
+                                    idx,
+                                    format12hPartsTo24h(e.target.value, parts.minute, parts.period),
+                                  )
+                                }
+                                className="bg-[#0d1117] border border-white/10 rounded-lg px-1.5 py-1 text-xs font-semibold text-white focus:outline-none focus:border-indigo-500 cursor-pointer"
                               >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        ))}
+                                {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map((h) => (
+                                  <option key={h} value={h}>
+                                    {h}
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="text-slate-500 font-bold text-xs">:</span>
+                              <select
+                                value={parts.minute}
+                                onChange={(e) =>
+                                  handleUpdateCustomSlot(
+                                    idx,
+                                    format12hPartsTo24h(parts.hour12, e.target.value, parts.period),
+                                  )
+                                }
+                                className="bg-[#0d1117] border border-white/10 rounded-lg px-1.5 py-1 text-xs font-semibold text-white focus:outline-none focus:border-indigo-500 cursor-pointer"
+                              >
+                                {Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0')).map((m) => (
+                                  <option key={m} value={m}>
+                                    {m}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                value={parts.period}
+                                onChange={(e) =>
+                                  handleUpdateCustomSlot(
+                                    idx,
+                                    format12hPartsTo24h(
+                                      parts.hour12,
+                                      parts.minute,
+                                      e.target.value as 'AM' | 'PM',
+                                    ),
+                                  )
+                                }
+                                className="bg-[#0d1117] border border-white/10 rounded-lg px-1.5 py-1 text-xs font-bold text-indigo-300 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                              >
+                                <option value="AM">AM</option>
+                                <option value="PM">PM</option>
+                              </select>
+                              {customSlots.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveCustomSlot(idx)}
+                                  title="Remove slot"
+                                  className="ml-auto p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                       <p className="text-[11px] text-slate-400">
                         Each post publishes daily at its exact PKT time above (independent of Video schedule). Click <strong className="text-slate-200">Save Schedule</strong> to apply.

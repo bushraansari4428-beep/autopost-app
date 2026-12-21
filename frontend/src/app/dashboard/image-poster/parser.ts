@@ -443,6 +443,34 @@ export function formatClock24To12(hhmm: string): string {
   return `${hh12}:${String(mm).padStart(2, '0')} ${ampm}`;
 }
 
+export function parse24hTo12hParts(hhmm: string): {
+  hour12: string;
+  minute: string;
+  period: 'AM' | 'PM';
+} {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((hhmm || '').trim());
+  const hh24 = m ? Math.min(23, Math.max(0, Number(m[1]))) : 9;
+  const mm = m ? Math.min(59, Math.max(0, Number(m[2]))) : 0;
+  const period: 'AM' | 'PM' = hh24 >= 12 ? 'PM' : 'AM';
+  const hh12 = hh24 % 12 === 0 ? 12 : hh24 % 12;
+  return {
+    hour12: String(hh12).padStart(2, '0'),
+    minute: String(mm).padStart(2, '0'),
+    period,
+  };
+}
+
+export function format12hPartsTo24h(hour12: string, minute: string, period: 'AM' | 'PM'): string {
+  let hh = Math.min(12, Math.max(1, Number(hour12) || 12));
+  const mm = Math.min(59, Math.max(0, Number(minute) || 0));
+  if (period === 'AM') {
+    if (hh === 12) hh = 0;
+  } else {
+    if (hh !== 12) hh += 12;
+  }
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
 export function generateDefaultCustomSlots(
   startTimePkt: string,
   count: number,
