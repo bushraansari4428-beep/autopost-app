@@ -26,6 +26,14 @@ export default function Dashboard() {
   const [logs, setLogs] = useState<any[]>([]);
   const [upcomingSchedules, setUpcomingSchedules] = useState<any[]>([]);
   const [cmPages, setCmPages] = useState<any[]>([]);
+  const [activeWorkingPages, setActiveWorkingPages] = useState<any[]>([]);
+  const [activePagesSummary, setActivePagesSummary] = useState({
+    totalActivePages: 0,
+    videoCount: 0,
+    imageCount: 0,
+    xCount: 0
+  });
+  const [activeFilter, setActiveFilter] = useState<'ALL' | 'VIDEO' | 'IMAGE' | 'X'>('ALL');
   const [loading, setLoading] = useState(true);
 
   const [isClearing, setIsClearing] = useState(false);
@@ -86,6 +94,12 @@ export default function Dashboard() {
           if (typeof statsData.failed === 'number') failCount = statsData.failed;
           if (typeof statsData.totalSources === 'number') sourcesCount = statsData.totalSources;
           if (typeof statsData.connectedPages === 'number') pagesCount = statsData.connectedPages;
+          if (Array.isArray(statsData.activeWorkingPages)) {
+            setActiveWorkingPages(statsData.activeWorkingPages);
+          }
+          if (statsData.activePagesSummary) {
+            setActivePagesSummary(statsData.activePagesSummary);
+          }
         } catch (_) {}
       }
 
@@ -287,6 +301,102 @@ export default function Dashboard() {
             {loading ? <span className="animate-pulse opacity-50 text-rose-400">...</span> : stats.failedUploads}
           </p>
         </div>
+      </div>
+
+      {/* Active Working Pages Overview */}
+      <div className="bg-slate-900/60 backdrop-blur-xl border border-slate-800/90 rounded-3xl p-5 sm:p-6 shadow-2xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/70">
+          <div className="flex items-center gap-2.5">
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+            </span>
+            <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">Active Working Pages</h2>
+            <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold font-mono">
+              {loading ? '...' : activePagesSummary.totalActivePages}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: 'ALL', label: 'ALL', count: activePagesSummary.totalActivePages },
+                { key: 'VIDEO', label: 'VIDEO', count: activePagesSummary.videoCount },
+                { key: 'IMAGE', label: 'IMAGE', count: activePagesSummary.imageCount },
+                { key: 'X', label: 'X', count: activePagesSummary.xCount }
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveFilter(tab.key)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wider transition cursor-pointer flex items-center gap-1.5 border ${
+                  activeFilter === tab.key
+                    ? 'bg-blue-600 text-white border-blue-500 shadow-sm'
+                    : 'bg-slate-950/60 text-slate-400 hover:text-slate-200 border-slate-800'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span className="font-mono opacity-85">{tab.count}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {loading && activeWorkingPages.length === 0 ? (
+          <div className="text-center py-8 text-slate-500 animate-pulse font-medium text-xs">
+            Loading active pages...
+          </div>
+        ) : (() => {
+          const visiblePages = activeWorkingPages.filter((pg) =>
+            activeFilter === 'ALL'
+              ? true
+              : (pg.pipelines || []).some((p: any) => p.type === activeFilter)
+          );
+
+          if (visiblePages.length === 0) {
+            return (
+              <div className="text-center py-8 text-slate-500 text-xs">
+                No active pages in this category.
+              </div>
+            );
+          }
+
+          return (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 pt-4">
+              {visiblePages.map((pg: any) => (
+                <div
+                  key={pg.id}
+                  className="px-3.5 py-3 rounded-2xl bg-slate-950/65 border border-slate-800/80 hover:border-slate-700 transition-all flex flex-col justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                    <span className="text-sm font-semibold text-slate-100 truncate" title={pg.name}>
+                      {pg.name}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(pg.pipelines || []).map((pipe: any, idx: number) => (
+                      <span
+                        key={`${pg.id}-${idx}`}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide border truncate max-w-full ${
+                          pipe.type === 'VIDEO'
+                            ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/25'
+                            : pipe.type === 'IMAGE'
+                            ? 'bg-purple-500/10 text-purple-300 border-purple-500/25'
+                            : 'bg-blue-500/10 text-blue-300 border-blue-500/25'
+                        }`}
+                        title={`${pipe.label}: ${pipe.detail}`}
+                      >
+                        {pipe.label} · {pipe.detail}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Grid: Recent Uploads & System Logs */}
