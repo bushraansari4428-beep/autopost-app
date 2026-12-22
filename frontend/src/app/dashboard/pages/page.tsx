@@ -43,6 +43,7 @@ export default function FacebookPagesPage() {
   // Search & filter state for Connected Pages grid
   const [pageSearchQuery, setPageSearchQuery] = useState('');
   const [pageStatusFilter, setPageStatusFilter] = useState<'ALL' | 'ACTIVE' | 'CM'>('ALL');
+  const [connectionTypeFilter, setConnectionTypeFilter] = useState<'ALL' | 'OAUTH_TESTER' | 'MANUAL'>('ALL');
   const [copiedAppId, setCopiedAppId] = useState<string | null>(null);
 
   const addToast = (message: string, type: 'success' | 'error' | 'info') => {
@@ -449,20 +450,40 @@ export default function FacebookPagesPage() {
 
   // Summary metrics for the top KPI bar
   const summaryStats = useMemo(() => {
+    const isTesterPage = (p: any) =>
+      p.connectionType === 'OAUTH_TESTER' || Boolean(p.connectedAccountUid || p.connectedAccountName);
     const activeCount = pages.filter((p: any) => p.status === 'ACTIVE').length;
-    return { activeCount };
+    const oauthTesterPages = pages.filter(isTesterPage);
+    const manualPages = pages.filter((p: any) => !isTesterPage(p));
+    const manualActiveCount = manualPages.filter((p: any) => p.status === 'ACTIVE').length;
+    return { activeCount, oauthTesterPages, manualPages, manualActiveCount };
   }, [pages]);
 
   const activeFilterApp = useMemo(() => {
-    if (selectedMetaAppFilter === 'ALL') return null;
+    if (selectedMetaAppFilter === 'ALL' || selectedMetaAppFilter === 'MANUAL') return null;
     return metaApps.find((a: any) => a.appId === selectedMetaAppFilter) || null;
   }, [selectedMetaAppFilter, metaApps]);
 
   const filteredPages = useMemo(() => {
     return pages.filter((p: any) => {
-      if (selectedMetaAppFilter !== 'ALL' && (p.metaAppId || '') !== selectedMetaAppFilter) {
+      const isTesterOAuth =
+        p.connectionType === 'OAUTH_TESTER' || Boolean(p.connectedAccountUid || p.connectedAccountName);
+
+      if (selectedMetaAppFilter === 'MANUAL') {
+        if (isTesterOAuth) return false;
+      } else if (selectedMetaAppFilter !== 'ALL') {
+        if (!isTesterOAuth || (p.metaAppId || '') !== selectedMetaAppFilter) {
+          return false;
+        }
+      }
+
+      if (connectionTypeFilter === 'OAUTH_TESTER' && !isTesterOAuth) {
         return false;
       }
+      if (connectionTypeFilter === 'MANUAL' && isTesterOAuth) {
+        return false;
+      }
+
       if (pageStatusFilter === 'ACTIVE' && p.status !== 'ACTIVE') {
         return false;
       }
@@ -475,11 +496,12 @@ export default function FacebookPagesPage() {
         const idMatch = (p.pageId || '').toLowerCase().includes(q);
         const testerMatch = (p.connectedAccountName || '').toLowerCase().includes(q);
         const appMatch = (p.metaAppName || '').toLowerCase().includes(q);
-        if (!nameMatch && !idMatch && !testerMatch && !appMatch) return false;
+        const typeMatch = (isTesterOAuth ? 'tester oauth 1-click' : 'manual direct token').includes(q);
+        if (!nameMatch && !idMatch && !testerMatch && !appMatch && !typeMatch) return false;
       }
       return true;
     });
-  }, [pages, selectedMetaAppFilter, pageStatusFilter, pageSearchQuery]);
+  }, [pages, selectedMetaAppFilter, connectionTypeFilter, pageStatusFilter, pageSearchQuery]);
 
   return (
     <div className="max-w-[1440px] mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-6">
@@ -547,7 +569,7 @@ export default function FacebookPagesPage() {
         {/* Unified KPI Overview & Operations Command Bar */}
         <div className="bg-slate-900/75 backdrop-blur-xl border border-slate-800/90 rounded-2xl px-4 py-3 shadow-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           {/* Left: Executive Metrics Strip */}
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-indigo-400" />
               <span className="text-slate-400 font-medium">Meta Apps</span>
@@ -562,6 +584,39 @@ export default function FacebookPagesPage() {
                 {summaryStats.activeCount} Active
               </span>
             </div>
+            <div className="hidden sm:block w-px h-4 bg-slate-800" />
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMetaAppFilter('ALL');
+                setConnectionTypeFilter(connectionTypeFilter === 'OAUTH_TESTER' ? 'ALL' : 'OAUTH_TESTER');
+              }}
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition cursor-pointer ${
+                connectionTypeFilter === 'OAUTH_TESTER'
+                  ? 'bg-blue-500/25 text-blue-200 border-blue-400/50'
+                  : 'bg-blue-500/10 text-blue-300 border-blue-500/25 hover:bg-blue-500/20'
+              }`}
+              title="Click to filter Tester ID (1-Click OAuth) pages"
+            >
+              <UserCheck className="w-3 h-3" />
+              <span>Tester ID (1-Click): <strong className="font-mono">{summaryStats.oauthTesterPages.length}</strong></span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMetaAppFilter('ALL');
+                setConnectionTypeFilter(connectionTypeFilter === 'MANUAL' ? 'ALL' : 'MANUAL');
+              }}
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition cursor-pointer ${
+                connectionTypeFilter === 'MANUAL'
+                  ? 'bg-amber-500/25 text-amber-200 border-amber-400/50'
+                  : 'bg-amber-500/10 text-amber-300 border-amber-500/25 hover:bg-amber-500/20'
+              }`}
+              title="Click to filter Direct / Manual Token pages (no Tester ID)"
+            >
+              <KeyRound className="w-3 h-3" />
+              <span>Direct / Manual: <strong className="font-mono">{summaryStats.manualPages.length}</strong></span>
+            </button>
           </div>
 
           {/* Right: Operations Toolbar */}
@@ -601,15 +656,18 @@ export default function FacebookPagesPage() {
               Meta Developer Apps & Connected Pages
             </h2>
             <p className="text-xs text-slate-400">
-              See which Facebook ID each Meta Developer App is built on, rename IDs anytime, and track how many running pages are linked to each app.
+              See which Facebook ID each Meta Developer App is built on, track Tester ID pages linked via 1-Click OAuth, and separate Direct / Manual Token pages cleanly.
             </p>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {selectedMetaAppFilter !== 'ALL' && (
+            {(selectedMetaAppFilter !== 'ALL' || connectionTypeFilter !== 'ALL') && (
               <button
                 type="button"
-                onClick={() => setSelectedMetaAppFilter('ALL')}
+                onClick={() => {
+                  setSelectedMetaAppFilter('ALL');
+                  setConnectionTypeFilter('ALL');
+                }}
                 className="h-9 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Layers className="w-3.5 h-3.5 text-blue-400" />
@@ -681,7 +739,7 @@ export default function FacebookPagesPage() {
                         </span>
                         <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[11px] font-semibold flex items-center gap-1.5">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                          {app.activePagesCount} Running / {app.connectedPagesCount} {app.connectedPagesCount === 1 ? 'Page' : 'Pages'}
+                          {app.activePagesCount} Running / {app.connectedPagesCount} Tester {app.connectedPagesCount === 1 ? 'Page' : 'Pages'}
                         </span>
                       </div>
 
@@ -873,6 +931,114 @@ export default function FacebookPagesPage() {
                 </div>
               );
             })}
+
+            {/* Direct / Manual Token Pages Card (No Tester ID) */}
+            {metaApps.length > 0 && (
+              <div
+                className={`rounded-2xl border transition-all flex flex-col justify-between overflow-hidden ${
+                  selectedMetaAppFilter === 'MANUAL'
+                    ? 'bg-amber-950/30 border-amber-500 shadow-lg shadow-amber-500/15 ring-1 ring-amber-500/30'
+                    : 'bg-slate-950/85 border-amber-500/25 hover:border-amber-500/45'
+                }`}
+              >
+                <div className="p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono text-[10px] font-bold uppercase tracking-wider">
+                        DIRECT / MANUAL
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[11px] font-semibold flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        {summaryStats.manualActiveCount} Running / {summaryStats.manualPages.length} {summaryStats.manualPages.length === 1 ? 'Page' : 'Pages'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="text-base font-bold text-white truncate">
+                      Direct Token Pages
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Added manually via Page Access Token (without Tester ID)
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800/80 space-y-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 block">
+                      Connection Method
+                    </span>
+                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                      <KeyRound className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="truncate">Direct Token Only (No Tester ID Linked)</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold uppercase tracking-wider text-slate-400">
+                        Manual Pages ({summaryStats.manualPages.length})
+                      </span>
+                      {summaryStats.manualPages.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedMetaAppFilter(selectedMetaAppFilter === 'MANUAL' ? 'ALL' : 'MANUAL')
+                          }
+                          className={`flex items-center gap-1 font-semibold cursor-pointer px-2 py-0.5 rounded-md transition ${
+                            selectedMetaAppFilter === 'MANUAL'
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                              : 'text-amber-400 hover:text-amber-300 hover:bg-amber-500/10'
+                          }`}
+                        >
+                          <Filter className="w-3 h-3" />
+                          <span>{selectedMetaAppFilter === 'MANUAL' ? 'Filtered' : 'Filter Grid'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {summaryStats.manualPages.length > 0 ? (
+                      <div className="h-32 overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
+                        {summaryStats.manualPages.map((pg: any) => (
+                          <div
+                            key={pg.id}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/75 border border-slate-800/70 text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  pg.status === 'ACTIVE' ? 'bg-emerald-400' : 'bg-yellow-400'
+                                }`}
+                              />
+                              <span className="text-slate-200 font-medium truncate">
+                                {pg.name}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-amber-300 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/25 shrink-0 font-medium">
+                              Manual
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="h-32 flex items-center justify-center rounded-xl bg-slate-900/40 border border-dashed border-slate-800 text-center text-[11px] text-slate-500 px-4">
+                        No manually added pages. All pages are connected via Tester IDs.
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="px-5 py-3 bg-slate-900/50 border-t border-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={() => setShowModal(true)}
+                    className="w-full h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 hover:text-amber-200 border border-amber-500/30 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Add Direct / Manual Page Token</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -891,12 +1057,25 @@ export default function FacebookPagesPage() {
             </span>
             {activeFilterApp && (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-semibold">
-                <span>App #{activeFilterApp.slotNumber}: {activeFilterApp.appName}</span>
+                <span>App #{activeFilterApp.slotNumber}: {activeFilterApp.appName} (Tester IDs)</span>
                 <button
                   type="button"
                   onClick={() => setSelectedMetaAppFilter('ALL')}
                   className="hover:text-white cursor-pointer"
                   title="Clear Meta App filter"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </span>
+            )}
+            {selectedMetaAppFilter === 'MANUAL' && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-semibold">
+                <span>Direct / Manual Token Pages</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMetaAppFilter('ALL')}
+                  className="hover:text-white cursor-pointer"
+                  title="Clear Manual Token filter"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -912,7 +1091,7 @@ export default function FacebookPagesPage() {
                 type="text"
                 value={pageSearchQuery}
                 onChange={(e) => setPageSearchQuery(e.target.value)}
-                placeholder="Search page, ID, or tester..."
+                placeholder="Search page, ID, tester, or manual..."
                 className="h-9 w-full sm:w-64 bg-slate-900/90 border border-slate-800 rounded-xl pl-8.5 pr-8 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500/60 transition"
               />
               {pageSearchQuery && (
@@ -924,6 +1103,31 @@ export default function FacebookPagesPage() {
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
+            </div>
+
+            <div className="flex items-center bg-slate-900/90 border border-slate-800 rounded-xl p-0.5 text-xs">
+              {(
+                [
+                  { key: 'ALL', label: 'All Types' },
+                  { key: 'OAUTH_TESTER', label: 'Tester ID' },
+                  { key: 'MANUAL', label: 'Direct / Manual' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setConnectionTypeFilter(tab.key)}
+                  className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer whitespace-nowrap ${
+                    connectionTypeFilter === tab.key
+                      ? tab.key === 'MANUAL'
+                        ? 'bg-amber-600 text-white shadow-sm'
+                        : 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
 
             <div className="flex items-center bg-slate-900/90 border border-slate-800 rounded-xl p-0.5 text-xs">
@@ -980,11 +1184,12 @@ export default function FacebookPagesPage() {
                     : 'Click "Connect Facebook (1-Click)" above to authorize your pages.'}
                 </p>
               </div>
-              {(selectedMetaAppFilter !== 'ALL' || pageSearchQuery || pageStatusFilter !== 'ALL') && (
+              {(selectedMetaAppFilter !== 'ALL' || connectionTypeFilter !== 'ALL' || pageSearchQuery || pageStatusFilter !== 'ALL') && (
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedMetaAppFilter('ALL');
+                    setConnectionTypeFilter('ALL');
                     setPageSearchQuery('');
                     setPageStatusFilter('ALL');
                   }}
@@ -1054,11 +1259,30 @@ export default function FacebookPagesPage() {
                       </span>
                     </div>
 
-                    {/* Status & Tier Badges */}
+                    {/* Status & Connection Origin Badges */}
                     <div className="px-5 pb-3.5 flex items-center gap-1.5 flex-wrap">
-                      <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                        App #{page.metaAppSlot || 1}
-                      </span>
+                      {(page.connectionType === 'OAUTH_TESTER' || page.connectedAccountUid || page.connectedAccountName) ? (
+                        <>
+                          <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                            App #{page.metaAppSlot || 1}
+                          </span>
+                          <span
+                            className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-blue-500/10 text-blue-300 border border-blue-500/25 flex items-center gap-1 max-w-[165px]"
+                            title={`Connected via Tester ID (${page.connectedAccountName || '1-Click OAuth'})`}
+                          >
+                            <UserCheck className="w-3 h-3 shrink-0" />
+                            <span className="truncate">Tester: {page.connectedAccountName || '1-Click OAuth'}</span>
+                          </span>
+                        </>
+                      ) : (
+                        <span
+                          className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 flex items-center gap-1"
+                          title="Manually connected via Direct Page Access Token (not via Meta Tester ID)"
+                        >
+                          <KeyRound className="w-3 h-3 shrink-0" />
+                          <span>Direct / Manual Token</span>
+                        </span>
+                      )}
                       <span
                         className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
                           page.status === 'ACTIVE'
@@ -1673,7 +1897,7 @@ export default function FacebookPagesPage() {
                             <span className="text-white font-medium">{pg.name}</span>
                           </div>
                           <span className="text-[11px] text-slate-400 font-mono">
-                            {pg.metaAppName || 'App #1'}
+                            {pg.connectionType === 'OAUTH_TESTER' ? (pg.metaAppName || 'App #1') : 'Direct / Manual'}
                           </span>
                         </label>
                       );

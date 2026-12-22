@@ -62,7 +62,13 @@ export class PagesService {
 
   async create(createPageDto: any) {
     const page = await this.prisma.facebookPage.create({
-      data: createPageDto,
+      data: {
+        ...createPageDto,
+        connectionType: 'MANUAL',
+        metaAppId: null,
+        connectedAccountName: null,
+        connectedAccountUid: null,
+      },
     });
 
     // Auto-create / ensure Cloud Source and Mapping for this page immediately
@@ -166,18 +172,24 @@ export class PagesService {
         isMegaCloud
       );
 
-      const resolvedAppId = page.metaAppId || fallbackApp.appId;
-      const matchedApp = metaApps.find((a: any) => a.appId === resolvedAppId) || fallbackApp;
+      const isTesterOAuth =
+        page.connectionType === 'OAUTH_TESTER' ||
+        Boolean(page.connectedAccountUid || page.connectedAccountName);
+      const resolvedAppId = isTesterOAuth ? (page.metaAppId || fallbackApp.appId) : null;
+      const matchedApp = isTesterOAuth
+        ? (metaApps.find((a: any) => a.appId === resolvedAppId) || fallbackApp)
+        : null;
       const matchedYt = page.youtubeChannelId
         ? youtubeChannels.find((yt: any) => yt.id === page.youtubeChannelId)
         : null;
 
       return {
         ...page,
+        connectionType: isTesterOAuth ? 'OAUTH_TESTER' : 'MANUAL',
         metaAppId: resolvedAppId,
-        metaAppName: matchedApp.appName,
-        metaAppSlot: matchedApp.slotNumber,
-        metaAppOwnerIdName: matchedApp.ownerIdName,
+        metaAppName: matchedApp ? matchedApp.appName : null,
+        metaAppSlot: matchedApp ? matchedApp.slotNumber : null,
+        metaAppOwnerIdName: matchedApp ? matchedApp.ownerIdName : null,
         youtubeChannelId: matchedYt ? matchedYt.id : (page.youtubeChannelId || null),
         youtubeChannelName: matchedYt ? matchedYt.name : null,
         cloudQueueCount,
@@ -1480,11 +1492,21 @@ export class PagesService {
       }).catch(() => {});
     }
 
-    // Backfill only Admin's own / legacy untagged FacebookPage records that don't have metaAppId set yet
+    // Backfill only Tester-OAuth / Account-linked FacebookPage records that don't have metaAppId set yet
+    // Never lump MANUAL / direct-token pages into Meta App #1
     await this.prisma.facebookPage.updateMany({
       where: {
         metaAppId: null,
-        OR: [{ userId: user.id }, { userId: null }],
+        AND: [
+          {
+            OR: [
+              { connectionType: 'OAUTH_TESTER' },
+              { connectedAccountUid: { not: null } },
+              { connectedAccountName: { not: null } },
+            ],
+          },
+          { OR: [{ userId: user.id }, { userId: null }] },
+        ],
       },
       data: { metaAppId: defaultAppId },
     }).catch(() => {});
@@ -1514,6 +1536,10 @@ export class PagesService {
 
     return apps.map((app: any, idx: number) => {
       const appPages = pages.filter((p: any) => {
+        const isTesterOAuth =
+          p.connectionType === 'OAUTH_TESTER' ||
+          Boolean(p.connectedAccountUid || p.connectedAccountName);
+        if (!isTesterOAuth) return false;
         const pageAppId = p.metaAppId || defaultAppId;
         return Boolean(pageAppId) && pageAppId === app.appId;
       });
@@ -1537,6 +1563,7 @@ export class PagesService {
           pageId: p.pageId,
           name: p.name,
           status: p.status,
+          connectionType: 'OAUTH_TESTER',
           connectedAccountName: p.connectedAccountName || null,
           connectedAccountUid: p.connectedAccountUid || null,
           createdAt: p.createdAt,
@@ -1949,6 +1976,7 @@ export class PagesService {
             name: pageName,
             accessToken: pageAccessToken,
             status: 'ACTIVE',
+            connectionType: 'OAUTH_TESTER',
             metaAppId: appId,
             connectedAccountName: accountName,
             connectedAccountUid: accountId,
@@ -1963,6 +1991,7 @@ export class PagesService {
             name: pageName,
             accessToken: pageAccessToken,
             status: 'ACTIVE',
+            connectionType: 'OAUTH_TESTER',
             metaAppId: appId,
             connectedAccountName: accountName,
             connectedAccountUid: accountId,

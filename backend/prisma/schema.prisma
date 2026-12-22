@@ -73,6 +73,7 @@ model FacebookPage {
   metaAppId              String?
   connectedAccountName   String?
   connectedAccountUid    String?
+  connectionType         String          @default("MANUAL") // "OAUTH_TESTER" | "MANUAL"
 
   // Linked YouTube Channel for 1-Click Parallel Shorts Mirroring
   youtubeChannelId       String?
